@@ -14,6 +14,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var lastTick: CFTimeInterval = 0
     private var pillSize = Metrics.emptySize
     private var pillTopLeft = NSPoint.zero
+    private var windowUnderCursor: NSRect?
+    private var frameCount = 0
     private var followCursor = true
     private let cursorGap = CGSize(width: 18, height: 16)   // pill corner offset from the pointer
 
@@ -127,9 +129,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func updatePlacement(snap: Bool, dt: CFTimeInterval = 1.0 / 60) {
         let mouse = NSEvent.mouseLocation
         let screen = NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main
-        let vf = screen?.visibleFrame ?? .zero
         let w = pillSize.width, h = pillSize.height
         let gap = cursorGap
+
+        // Keep the pill inside the app window under the cursor (refreshed ~10×/s);
+        // fall back to the screen over the desktop or when the window is too small.
+        frameCount += 1
+        if snap || frameCount % 6 == 0 { windowUnderCursor = Self.appWindow(containing: mouse) }
+        var vf = screen?.visibleFrame ?? .zero
+        if let win = windowUnderCursor?.intersection(vf), !win.isNull,
+           win.width >= w + gap.width + 24, win.height >= h + gap.height + 24 {
+            vf = win
+        }
 
         // Which side of the pointer, with hysteresis so it doesn't flicker at the edge.
         let fitsRight = mouse.x + gap.width + w <= vf.maxX - 8
@@ -163,6 +174,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let origin = NSPoint(x: ((pillTopLeft.x - m) * px).rounded() / px,
                              y: ((pillTopLeft.y + m - Metrics.canvasSize.height) * px).rounded() / px)
         if origin != panel.frame.origin { panel.setFrameOrigin(origin) }
+    }
+
+    /// Frame (Cocoa coordinates) of the frontmost normal app window containing `point`.
+    /// Window positions are readable without any permission.
+    private static func appWindow(containing point: NSPoint) -> NSRect? {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                                                    kCGNullWindowID) as? [[String: Any]] else { return nil }
+        let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
+        let me = ProcessInfo.processInfo.processIdentifier
+        for info in list {   // front to back
+            guard (info[kCGWindowLayer as String] as? Int) == 0,
+                  (info[kCGWindowOwnerPID as String] as? Int32) != me,
+                  (info[kCGWindowAlpha as String] as? Double ?? 1) > 0,
+                  let dict = info[kCGWindowBounds as String] as! CFDictionary?,
+                  let r = CGRect(dictionaryRepresentation: dict),
+                  r.width > 80, r.height > 60 else { continue }
+            let rect = NSRect(x: r.minX, y: primaryHeight - r.maxY, width: r.width, height: r.height)
+            if rect.contains(point) { return rect }
+        }
+        return nil
     }
 
     private func applySettings() {
