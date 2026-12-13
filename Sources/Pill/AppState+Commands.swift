@@ -8,6 +8,7 @@ extension AppState {
         func current(_ m: String) -> String { model == m && backend != "local" ? " · current" : "" }
         return [
             .init(name: "screen", args: "question", help: "ask about your screen"),
+            .init(name: "point", args: "question", help: "Claude points at the answer on screen"),
             .init(name: "long", args: "question", help: "a detailed answer"),
             .init(name: "highlight", args: "question",
                   help: "ask about highlighted text" + (selectionAtOpen != nil ? " · found" : "")),
@@ -21,6 +22,7 @@ extension AppState {
             .init(name: "claude", args: "", help: "always use Claude"),
             .init(name: "hide", args: "", help: "hide from screen sharing" + mark(Settings.hideFromCapture)),
             .init(name: "top", args: "", help: "stay above everything" + mark(Settings.aboveEverything)),
+            .init(name: "cursor", args: "", help: "Claude's cursor in screen sharing" + mark(Settings.cursorInCapture)),
             .init(name: "new", args: "", help: "start a new conversation"),
             .init(name: "login", args: "", help: "start Pill at login" + mark(LoginItem.isOn)),
             .init(name: "status", args: "", help: "current settings"),
@@ -115,6 +117,11 @@ extension AppState {
             Settings.hideFromCapture = v
             onSettingsChanged?()
             answer = v ? "Hidden from screenshots and screen sharing." : "Visible in screenshots and screen sharing."
+        case "cursor":
+            let v = arg == "show" ? true : arg == "hide" ? false : onOff(Settings.cursorInCapture) ?? !Settings.cursorInCapture
+            Settings.cursorInCapture = v
+            onSettingsChanged?()
+            answer = v ? "Claude's cursor shows in your screen sharing and recordings." : "Claude's cursor is hidden from your screen sharing and recordings."
         case "top":
             let v = onOff(Settings.aboveEverything) ?? !Settings.aboveEverything
             Settings.aboveEverything = v
@@ -135,6 +142,7 @@ extension AppState {
                 "Internet: \(isOnline ? "connected" : "offline")",
                 "Hidden from screen sharing: \(Settings.hideFromCapture ? "on" : "off")",
                 "Above everything: \(Settings.aboveEverything ? "on" : "off")",
+                "Claude's cursor in screen sharing: \(Settings.cursorInCapture ? "on" : "off")",
                 "Start at login: \(LoginItem.isOn ? "on" : "off")",
                 "Read highlighted text: \(Selection.isAllowed ? "allowed" : "needs Accessibility permission")",
                 "Typing: \(keysWithoutFocus ? "without taking focus" : "takes the keyboard (allow Accessibility to change)")",

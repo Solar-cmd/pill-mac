@@ -25,6 +25,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var keyCapture: KeyCapture!
     var askedForTrust = false
     var clickMonitor: Any?
+    /// Claude's cursor and agent tasks (/point). Main-thread only, like everything here.
+    var agent: AgentController!
     /// While borrowing keys: watches for a password field turning on secure input.
     var secureInputTimer: Timer?
     static let secureInputNote = "A password field has secure input on, so Pill took the keyboard this time. Click back into your app when you're done."
@@ -51,6 +53,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel.onCancel = { [weak self] in self?.hide() }
         state.onEscape = { [weak self] in self?.hide() }
         state.onSettingsChanged = { [weak self] in self?.applySettings() }
+        MainActor.assumeIsolated {
+            agent = AgentController()
+            agent.onStep = { [weak self] text in self?.state.agentStep(text) }
+            agent.onDone = { [weak self] text, success in self?.state.agentDone(text, success: success) }
+        }
+        state.onAgentTask = { [weak self] mode, goal in
+            MainActor.assumeIsolated { self?.agent.start(mode, goal: goal) ?? false }
+        }
+        state.onStopAgent = { [weak self] in MainActor.assumeIsolated { self?.agent.stop() } }
 
         host = NSHostingView(rootView: PillView(state: state) { [weak self] size in
             self?.pillSize = size
@@ -109,6 +120,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         keyCapture?.stop()
+        MainActor.assumeIsolated { agent?.stop() }
         state.saveLastChat()
         state.claude.discardWarm()
         state.local.shutdown()
@@ -349,6 +361,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applySettings() {
         panel.apply(hideFromCapture: Settings.hideFromCapture, aboveEverything: Settings.aboveEverything)
+        MainActor.assumeIsolated { agent?.cursor.includeInCapture = Settings.cursorInCapture }
     }
 
     func after(_ s: TimeInterval, _ block: @escaping () -> Void) {

@@ -49,6 +49,10 @@ final class AppState: ObservableObject {
     /// Typing reaches the pill while the app you're in keeps its focus (kept across conversations).
     var keysWithoutFocus = false
     var onEscape: (() -> Void)?
+    /// Starts an agent task (/point); returns false if one is already running.
+    var onAgentTask: ((AgentMode, String) -> Bool)?
+    /// Stops a running agent task (a new message, closing the pill).
+    var onStopAgent: (() -> Void)?
     var onSettingsChanged: (() -> Void)?
 
     let claude = ClaudeRunner()
@@ -193,6 +197,7 @@ final class AppState: ObservableObject {
         flushScheduled = false
         claude.cancel()
         local.cancel()
+        onStopAgent?()
         isLoading = false
     }
 
@@ -335,6 +340,15 @@ final class AppState: ObservableObject {
             }
         }
 
+        if q == "/point" || q.hasPrefix("/point ") {
+            let rest = q.dropFirst("/point".count).trimmingCharacters(in: .whitespaces)
+            guard !rest.isEmpty else { error = "Ask what to point at, e.g. /point where do I export this?"; return }
+            guard isOnline else { error = "/point needs Claude, and you're offline."; return }
+            guard onAgentTask?(.point, rest) == true else { error = "Claude is already working on something."; return }
+            isLoading = true
+            footnote = "Pointing"
+            return
+        }
         if q == "/screen" || q.hasPrefix("/screen ") {
             let rest = q.dropFirst("/screen".count).trimmingCharacters(in: .whitespaces)
             askAboutScreen(rest.isEmpty ? "What's on my screen? Point out anything that matters." : rest)
@@ -434,6 +448,28 @@ final class AppState: ObservableObject {
         pendingQuestion = nil
         selectMessage()
         if isShown { prepare() }   // ready for the follow-up
+    }
+
+    // MARK: Agent tasks (/point)
+
+    /// The task's current step, shown as the answer line while it runs.
+    func agentStep(_ text: String) {
+        guard isLoading else { return }
+        answer = text
+    }
+
+    func agentDone(_ text: String, success: Bool) {
+        guard isLoading else { return }        // closed or replaced meanwhile
+        isLoading = false
+        if success {
+            answer = text
+            footnote = "Pointed by Claude"
+        } else {
+            answer = ""
+            footnote = nil
+            error = text
+        }
+        selectMessage()
     }
 
     /// Select the sent message so typing replaces it with a reply.

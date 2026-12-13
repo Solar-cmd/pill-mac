@@ -5,7 +5,8 @@ import Security
 /// Pill's MCP server for the `claude` CLI: JSON-RPC over HTTP on 127.0.0.1 only, on a random
 /// port, behind a random bearer token. The CLI learns the address and token from a `0600`
 /// config file that exists only while the server runs.
-final class MCPServer {
+/// Its state changes only on start and stop; connections are handled on its own queue.
+final class MCPServer: @unchecked Sendable {
     let token: String
     private(set) var port: UInt16 = 0
     private let mcp: MCPProtocol

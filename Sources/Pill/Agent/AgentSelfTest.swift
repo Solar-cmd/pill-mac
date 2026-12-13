@@ -7,7 +7,14 @@ extension AppDelegate {
     func runAgentTest(_ args: [String]) {
         let window = AgentTestWindow()
         window.show()
+        // `--pill "<question>"`: /point typed into the pill, aimed at the test window.
+        if let i = args.firstIndex(of: "--pill"), i + 1 < args.count {
+            runPillPointTest(args[i + 1], window: window)
+            return
+        }
         let session = AgentSession()
+        session.router.allowed = args.contains("--point") ? ToolRouter.pointTools : ToolRouter.clickTestTools
+        session.router.cursor = agent.cursor
         session.router.target = { AgentTarget(pid: getpid(), windowTitle: AgentTestWindow.title) }
         // `--target textedit`: a live run in TextEdit's front document (made by the test harness).
         if args.contains("--target"), args.contains("textedit"),
@@ -71,6 +78,7 @@ extension AppDelegate {
         try? await Task.sleep(for: .seconds(0.2))
         print("SELFTEST agent verify label-updated=\(verified) finished=\(finished.map { "\($0.1)" } ?? "no") deletes=\(window.deletes)")
 
+        await runCursorTest(session: session, client: client, window: window)
         session.stop()
         print("SELFTEST agent config-removed=\(!FileManager.default.fileExists(atPath: AgentSession.configURL.path))")
         exit(0)
@@ -91,7 +99,8 @@ extension AppDelegate {
         session.router.onFinish = { summary, success in
             print("SELFTEST live \(stamp()) finish success=\(success) summary=\(summary)")
         }
-        runner.start(goal: goal, tools: session.router.specs.map(\.name)) { event in
+        let mode: String? = session.router.allowed == ToolRouter.pointTools ? AgentMode.point.prompt : nil
+        runner.start(goal: goal, tools: session.router.specs.map(\.name), modePrompt: mode) { event in
             switch event {
             case .started(let id, let mcp): print("SELFTEST live \(stamp()) session=\(id) mcp=\(mcp)")
             case .text(let t): print("SELFTEST live \(stamp()) says \(t.prefix(160))")
@@ -106,6 +115,42 @@ extension AppDelegate {
                 exit(1)
             }
         }
+    }
+}
+
+extension AppDelegate {
+    func runPillPointTest(_ question: String, window: AgentTestWindow) {
+        MainActor.assumeIsolated {
+            agent.target = { AgentTarget(pid: getpid(), windowTitle: AgentTestWindow.title) }
+        }
+        let start = Date()
+        var steps: [String] = []
+        let watch = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if self.state.isLoading, steps.last != self.state.answer, !self.state.answer.isEmpty { steps.append(self.state.answer) }
+            }
+        }
+        state.input = "/point " + question
+        state.submit()
+        print("SELFTEST pill started loading=\(state.isLoading) footnote=\(state.footnote ?? "-") error=\(state.error ?? "-")")
+        state.input = "/point second task"
+        let busy = MainActor.assumeIsolated { agent.start(.point, goal: "x") }
+        print("SELFTEST pill one-at-a-time second-refused=\(!busy)")
+        func poll() {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [self] in
+                if state.isLoading && Date().timeIntervalSince(start) < 90 { poll(); return }
+                watch.invalidate()
+                let shown = MainActor.assumeIsolated { agent.cursor.isShown }
+                print(String(format: "SELFTEST pill done %.1fs", Date().timeIntervalSince(start)) + " steps=\(steps) answer=[\(state.answer)] error=\(state.error ?? "-") footnote=\(state.footnote ?? "-") cursor-shown=\(shown) presses=\(window.presses) deletes=\(window.deletes)")
+                DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
+                    let after = MainActor.assumeIsolated { self.agent.cursor.overlayCount }
+                    print("SELFTEST pill overlays-after-fade=\(after) config-left=\(FileManager.default.fileExists(atPath: AgentSession.configURL.path))")
+                    exit(0)
+                }
+            }
+        }
+        poll()
     }
 }
 

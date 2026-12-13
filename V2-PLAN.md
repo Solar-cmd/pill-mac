@@ -135,3 +135,12 @@ Cut order if scope must shrink: OCR → drag → window management → always-al
 - Real-Claude runs in Phases 0–1 use only the test window and TextEdit, and report every action from the audit trail.
 - No shell, file, network-fetch or code-execution tools are exposed to the agent, ever in 2.0.
 - Ask mode must keep passing every existing self-test after each phase.
+
+## Phase 1 results
+
+- Claude's own cursor (`AgentCursor`): one click-through overlay per display, Core Animation only, closed when it fades so nothing runs at rest. Minimum-jerk glide with a slight arc; fades across displays; Reduce Motion and Increase Contrast honored; rebuilt on display changes.
+- Read-only tools: `move`, `highlight`, `wait`, `checkpoint`. `/point` gets only these plus `observe` and `finish`; `click` is not listed or runnable in point mode.
+- `/point <question>` in the pill, `/cursor` (show in your own screen sharing or not), and a `/status` row for it.
+- `RealInputMonitor`: listen-only tap, only during a task; ignores events tagged `0x50494C4C`; ⌃⌥⌘. stops a task.
+- Verified: 26 unit tests; `--agenttest` cursor checks (on target, both displays, capture checks: shows in user captures only when allowed, 0 orange pixels in what Claude gets); live `/point` in the test window and TextEdit (picked the right element, pressed nothing); the pill-level run; all older self-tests.
+- Not verified: mixed-scale displays live (both of this Mac's displays are 2x; covered by unit tests only); idle CPU not formally measured (overlays are closed after the fade, so nothing is drawing); Finder and Safari are the user's manual checks.

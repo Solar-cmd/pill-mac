@@ -97,7 +97,7 @@ extension AppDelegate {
         let source = CGEventSource(stateID: .privateState)
         for type in [CGEventType.leftMouseDown, .leftMouseUp] {
             guard let e = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: .left) else { continue }
-            e.setIntegerValueField(.eventSourceUserData, value: 0x50494C4C)   // "PILL": Pill's own event
+            e.setIntegerValueField(.eventSourceUserData, value: PillEvent.tag)
             // Without a window number the app has no window to route the click to.
             e.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(window.windowNumber))
             e.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(window.windowNumber))
@@ -133,7 +133,7 @@ extension AppDelegate {
         let source = CGEventSource(stateID: .privateState)
         for type in [CGEventType.leftMouseDown, .leftMouseUp] {
             guard let e = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: .left) else { continue }
-            e.setIntegerValueField(.eventSourceUserData, value: 0x50494C4C)
+            e.setIntegerValueField(.eventSourceUserData, value: PillEvent.tag)
             e.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(windowID))
             e.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(windowID))
             e.postToPid(te.processIdentifier)
@@ -147,7 +147,7 @@ extension AppDelegate {
 }
 
 /// Tools that exist only for the probes.
-final class ProbeTools: ToolProvider {
+final class ProbeTools: ToolProvider, @unchecked Sendable {   // only onFinish, set before use
     var onFinish: ((String, Bool) -> Void)?
 
     let specs: [ToolSpec] = [

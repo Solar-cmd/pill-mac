@@ -11,6 +11,12 @@ enum Settings {
         get { d.object(forKey: "aboveEverything") as? Bool ?? true }
         set { d.set(newValue, forKey: "aboveEverything") }
     }
+    /// Whether Claude's cursor shows in the user's own screen sharing and recordings.
+    /// (It's never in the screenshots Pill sends to Claude.)
+    static var cursorInCapture: Bool {
+        get { d.object(forKey: "cursorInCapture") as? Bool ?? true }
+        set { d.set(newValue, forKey: "cursorInCapture") }
+    }
     /// Claude CLI model alias: haiku / sonnet / opus
     static var model: String {
         get { d.string(forKey: "model") ?? "sonnet" }
