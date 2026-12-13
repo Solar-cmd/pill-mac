@@ -1,7 +1,7 @@
 #!/bin/zsh
 # Grants Pill (bundle id local.pill.ask) the Screen Recording permission (for /screen) and the
-# Accessibility permission (so /clip can read highlighted text) by writing the system TCC
-# database directly. Only works with SIP disabled. Run: sudo ./grant-permissions.sh
+# Accessibility permission (so you can type into Pill without it taking focus, and /highlight can
+# read highlighted text) by writing the system TCC database directly. Only works with SIP disabled. Run: sudo ./grant-permissions.sh
 # The grants are tied to the bundle identifier (not the build), so they survive rebuilds.
 set -e
 [[ $EUID -eq 0 ]] || { echo "Run with sudo."; exit 1; }

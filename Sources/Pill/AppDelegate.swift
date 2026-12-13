@@ -20,19 +20,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Whether your typing goes to the pill. Tracked here because a non-activating panel can
     /// still report itself as key after you click into another app.
     var pillHasKeys = false
+    /// Borrows keystrokes for the pill without taking focus (needs Accessibility).
+    var keyCapture: KeyCapture!
+    var askedForTrust = false
+    var clickMonitor: Any?
     var followCursor = true
     let cursorGap = CGSize(width: 18, height: 16)   // pill corner offset from the pointer
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         installEditMenu()
         LocalRunner.killStrayServers()   // left over from a force-quit
-        // Clicking into another app takes the keyboard away from the pill.
-        NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
-        ) { [weak self] note in
-            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-            if app?.processIdentifier != ProcessInfo.processInfo.processIdentifier { self?.pillHasKeys = false }
-        }
+        keyCapture = KeyCapture()
+        keyCapture.onKeyDown = { [weak self] event in self?.handleKey(event) ?? false }
         // `kill` / `pkill` from Terminal: clean up child processes before exiting.
         signal(SIGTERM, SIG_IGN)
         let src = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
@@ -76,12 +75,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
+        // Switching apps or clicking anywhere hands the keyboard back; the pill stays visible.
+        // (Not in self-tests, so your own clicks can't disturb them.)
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            if app?.processIdentifier != ProcessInfo.processInfo.processIdentifier { self?.releaseKeyboard() }
+        }
+        clickMonitor = NSEvent.addGlobalMonitorForEvents(
+            matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        ) { [weak self] _ in self?.releaseKeyboard() }
+
         // No Dock or menu bar icon, so open once on launch to show it's running.
         present()
         state.answer = "Pill is running. Double-tap Shift anytime to ask. Type /help for settings, /quit to quit."
+        if !KeyCapture.isTrusted {
+            state.answer += "\n\nTo type here without switching focus from your app, allow Pill in System Settings → Privacy & Security → Accessibility, then reopen Pill. Until then, Pill takes the keyboard while it's open."
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        keyCapture?.stop()
         state.saveLastChat()
         state.claude.discardWarm()
         state.local.shutdown()
@@ -110,7 +125,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func toggle() {
         if panel.isVisible && state.isShown {
             // Open and typing → close. Open but you clicked away → take the keyboard back.
-            if pillHasKeys && panel.isKeyWindow { hide() } else { focus() }
+            let typingHere = pillHasKeys && (state.keysWithoutFocus || panel.isKeyWindow)
+            if typingHere { hide() } else { focus() }
         } else {
             present()
         }
@@ -131,13 +147,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel.alphaValue = 0
         host.layoutSubtreeIfNeeded()
         panel.displayIfNeeded()
-        if takeFocus {
-            panel.makeKeyAndOrderFront(nil)
-            panel.makeFirstResponder(state.textView)
-            pillHasKeys = true
-        } else {
-            panel.orderFrontRegardless()   // self-test: never take the user's keyboard
-        }
+        panel.orderFrontRegardless()       // never activates Pill or makes the panel key
+        if takeFocus { focus() }
         displayLink?.isPaused = !followCursor
         state.prepare()   // start Claude (or the local model) while you type
         DispatchQueue.main.async {
@@ -146,15 +157,76 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// Directs typing at the pill. With Accessibility, keystrokes are borrowed through an event
+    /// tap and the app you're in keeps its focus; without it, the panel becomes the key window.
     func focus() {
-        panel.makeKeyAndOrderFront(nil)
-        panel.makeFirstResponder(state.textView)
+        askForTrustOnce()
         pillHasKeys = true
+        panel.makeFirstResponder(state.textView)
+        if KeyCapture.isTrusted, keyCapture.start() {
+            panel.allowsKey = false
+            state.keysWithoutFocus = true
+            caretView?.drawsCaretWithoutFocus = true
+        } else {
+            state.keysWithoutFocus = false
+            panel.allowsKey = true
+            panel.makeKeyAndOrderFront(nil)
+            panel.makeFirstResponder(state.textView)
+        }
+    }
+
+    /// Hands the keyboard back to the app you're in; the pill stays where it is.
+    func releaseKeyboard() {
+        guard pillHasKeys else { return }
+        keyCapture.stop()
+        pillHasKeys = false
+        state.keysWithoutFocus = false
+        caretView?.drawsCaretWithoutFocus = false
+        if panel.isKeyWindow { panel.resignKey() }
+    }
+
+    func askForTrustOnce() {
+        guard !KeyCapture.isTrusted, !askedForTrust else { return }
+        askedForTrust = true
+        KeyCapture.requestTrust()
+    }
+
+    var caretView: CaretTextView? { state.textView as? CaretTextView }
+
+    /// A key-down borrowed by the event tap. Returns true when the pill used it (it's swallowed);
+    /// false lets it through to the app you're in.
+    func handleKey(_ event: NSEvent) -> Bool {
+        guard pillHasKeys, state.isShown, let tv = state.textView else { return false }
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        // Arrows, Home/End, Page Up/Down and Forward Delete carry the Fn flag too.
+        let navigation: Set<CGKeyCode> = [115, 116, 117, 119, 121, 123, 124, 125, 126]
+
+        if flags.contains(.command) {
+            switch event.charactersIgnoringModifiers?.lowercased() {
+            case "c": tv.copy(nil); return true
+            case "v": tv.paste(nil); return true
+            case "x": tv.cut(nil); return true
+            case "a": tv.selectAll(nil); return true
+            case "z":
+                if flags.contains(.shift) { tv.undoManager?.redo() } else { tv.undoManager?.undo() }
+                return true
+            default: break
+            }
+            // ⌘←/→/↑/↓ and ⌘Delete edit the text like in any field; other ⌘ shortcuts go to your app.
+            if !navigation.contains(event.keyCode) && event.keyCode != 51 { return false }
+        }
+        if flags.contains(.control) { return false }
+        if flags.contains(.function) && !navigation.contains(event.keyCode) { return false }   // F-keys
+
+        KeyRouting.modifiers = flags
+        tv.keyDown(with: event)
+        KeyRouting.modifiers = []
+        return true
     }
 
     func hide() {
         state.saveLastChat()
-        pillHasKeys = false
+        releaseKeyboard()
         state.cancel()
         state.idle()
         withAnimation(.easeIn(duration: 0.14)) { state.isShown = false }

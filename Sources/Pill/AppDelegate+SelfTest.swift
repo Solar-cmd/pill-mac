@@ -22,6 +22,10 @@ extension AppDelegate {
             runEdgeTests(dir)
             return
         }
+        if args.contains("--keystest") {
+            runKeysTest(dir)
+            return
+        }
         if args.contains("--typing") {
             // Types a sentence key by key (like a person) and samples the text view's line count
             // at 240 Hz: a single-line sentence briefly showing 2 lines is the wrap flicker.
@@ -249,5 +253,52 @@ extension AppDelegate {
                 })
             }
         }
+    }
+
+    /// Keys routed the way the event tap routes them, while the panel is visible but not key.
+    func runKeysTest(_ dir: URL) {
+        after(0.6) {
+            self.pillHasKeys = true
+            self.state.keysWithoutFocus = true
+            self.caretView?.drawsCaretWithoutFocus = true
+            for ch in "hi there" { self.typeKey(String(ch), code: ch == " " ? 49 : 0) }
+            self.after(0.2) {
+                self.typeKey("\u{7f}", code: 51)                                    // Delete
+                let left = String(UnicodeScalar(NSLeftArrowFunctionKey)!)
+                self.typeKey(left, code: 123, flags: [.function, .numericPad])       // as macOS sends ←
+                self.typeKey("X", code: 7, flags: .shift)
+                self.after(0.3) {
+                    let text = self.state.textView?.string ?? "-"
+                    let caret = self.caretView?.caretFrame ?? .zero
+                    self.snapshot("k1-caret", dir)
+                    print("SELFTEST keystest text=[\(text)] input=[\(self.state.input)] key=\(self.panel.isKeyWindow) caret=\(Int(caret.width))x\(Int(caret.height))")
+                    let passF5 = !self.typeKey("", code: 96, flags: .function)
+                    let passCmdW = !self.typeKey("w", code: 13, flags: .command)
+                    let passCtrl = !self.typeKey("a", code: 0, flags: .control)
+                    print("SELFTEST keystest passthrough f5=\(passF5) cmdW=\(passCmdW) ctrlA=\(passCtrl)")
+                    self.typeKey("a", code: 0, flags: .command)
+                    print("SELFTEST keystest selectall=\(self.state.textView?.selectedRange().length ?? -1)")
+                    self.after(0.2) {
+                        self.snapshot("k2-selection", dir)
+                        self.typeKey(String(UnicodeScalar(27)), code: 53)              // Esc
+                        self.after(0.4) {
+                            print("SELFTEST keystest esc shown=\(self.state.isShown) visible=\(self.panel.isVisible) keys=\(self.pillHasKeys)")
+                            exit(0)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @discardableResult
+    func typeKey(_ characters: String, code: CGKeyCode, flags: NSEvent.ModifierFlags = []) -> Bool {
+        guard let e = NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: flags,
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0, context: nil,
+            characters: characters, charactersIgnoringModifiers: characters.lowercased(),
+            isARepeat: false, keyCode: code
+        ) else { return false }
+        return handleKey(e)
     }
 }

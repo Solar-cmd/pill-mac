@@ -46,6 +46,8 @@ final class AppState: ObservableObject {
     var answerMaxScroll: CGFloat = 0
 
     weak var textView: NSTextView?
+    /// Typing reaches the pill while the app you're in keeps its focus (kept across conversations).
+    var keysWithoutFocus = false
     var onEscape: (() -> Void)?
     var onSettingsChanged: (() -> Void)?
 

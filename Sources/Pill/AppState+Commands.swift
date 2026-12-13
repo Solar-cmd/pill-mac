@@ -137,6 +137,7 @@ extension AppState {
                 "Above everything: \(Settings.aboveEverything ? "on" : "off")",
                 "Start at login: \(LoginItem.isOn ? "on" : "off")",
                 "Read highlighted text: \(Selection.isAllowed ? "allowed" : "needs Accessibility permission")",
+                "Typing: \(keysWithoutFocus ? "without taking focus" : "takes the keyboard (allow Accessibility to change)")",
             ].joined(separator: "\n")
         case "quit", "exit":
             NSApp.terminate(nil)

@@ -4,6 +4,7 @@ A tiny floating pill for asking Claude things on your Mac. Double-tap **Shift** 
 
 - Starts as an empty pill and grows to fit what you type and the answer.
 - Follows your cursor and stays above other windows, including full-screen apps and every Space.
+- Never takes focus: the app you're in keeps its keyboard focus, caret and menu bar. Pill borrows your keystrokes while you type in it and hands them back when you click anywhere, switch apps or close it (double-tap **Shift** to resume typing). Needs Accessibility; see [Permissions](#permissions).
 - Answers come back as a short paragraph rather than a long bulleted list.
 - You can reply: type over your question to send a follow-up. Closing the pill starts a fresh conversation next time.
 - `/screen` sends a capture of your screen with your question.
@@ -70,7 +71,9 @@ Every command is one word. For `/haiku`, `/sonnet`, `/opus`, `/local`, `/claude`
 
 The first `/screen` asks macOS for permission. Allow Pill in **System Settings → Privacy & Security → Screen & System Audio Recording**, then reopen Pill.
 
-**Accessibility** (optional, needed for `/highlight`, which reads the text you've highlighted in the app you're using): allow Pill in **System Settings → Privacy & Security → Accessibility**. Some apps don't share their selection; copy and use `/clip` there.
+**Accessibility** (recommended): lets you type into Pill without taking focus from the app you're in, and lets `/highlight` read the text you've highlighted there (some apps don't share their selection; copy and use `/clip` there). Pill asks the first time it opens; allow it in **System Settings → Privacy & Security → Accessibility**, then quit Pill (`/quit`) and open it again. Until then Pill still works, but it takes the keyboard while it's open. `/status` shows which mode is active.
+
+While Pill is borrowing keys, ⌘ shortcuts other than editing ones (⌘C/V/X/A/Z, ⌘ with arrows or Delete), Ctrl combinations and F-keys still go to your app. Fields where macOS turns on secure input (password fields) don't share keystrokes, so Pill can't borrow them there; input methods (e.g. Chinese or Japanese) aren't supported while borrowing.
 
 If your System Settings won't open and SIP is disabled, `scripts/grant-permissions.sh` grants both from Terminal (`sudo ./scripts/grant-permissions.sh`). It writes to the system permissions database, so only use it if you know what that means.
 
@@ -110,7 +113,7 @@ The app has a headless test mode that never takes your keyboard. It saves PNG sn
 Pill.app/Contents/MacOS/Pill --selftest /tmp/pill "What is 2+2?" --then "Times ten?"
 ```
 
-Other modes: `--local` (offline model), `--scroll` (with a `/long` question), `--commands` (command list, tags, model switching), `--typing` (measures text wrapping while typing) and `--edge` (retry after errors, offline images, a 20k-character paste, a very long answer, and offline-model start-up).
+Other modes: `--local` (offline model), `--scroll` (with a `/long` question), `--commands` (command list, tags, model switching), `--typing` (measures text wrapping while typing), `--keystest` (typing, editing and pass-through keys routed as the event tap routes them, with the panel never key) and `--edge` (retry after errors, offline images, a 20k-character paste, a very long answer, and offline-model start-up).
 
 ## Privacy
 
