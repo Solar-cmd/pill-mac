@@ -113,7 +113,7 @@ The app has a headless test mode that never takes your keyboard. It saves PNG sn
 Pill.app/Contents/MacOS/Pill --selftest /tmp/pill "What is 2+2?" --then "Times ten?"
 ```
 
-Other modes: `--local` (offline model), `--scroll` (with a `/long` question), `--commands` (command list, tags, model switching), `--typing` (measures text wrapping while typing), `--keystest` (typing, editing and pass-through keys routed as the event tap routes them, with the panel never key) and `--edge` (retry after errors, offline images, a 20k-character paste, a very long answer, and offline-model start-up).
+Other modes: `--local` (offline model), `--scroll` (with a `/long` question), `--commands` (command list, tags, model switching), `--typing` (measures text wrapping while typing), `--keystest` (typing, editing and pass-through keys routed as the event tap routes them, with the panel never key), `--capturetest` (records the screen while toggling `/hide` and checks the pill appears in the recording only when it's off; needs Screen Recording, so launch it with `open -n Pill.app --stdout <file> --args …`) and `--edge` (retry after errors, offline images, a 20k-character paste, a very long answer, and offline-model start-up).
 
 ### Focus demo
 

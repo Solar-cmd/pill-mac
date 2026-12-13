@@ -1,5 +1,7 @@
 import AppKit
 import Carbon
+import CoreImage
+import ScreenCaptureKit
 import Combine
 import SwiftUI
 
@@ -21,6 +23,10 @@ extension AppDelegate {
         present(focus: false)
         if args.contains("--edge") {
             runEdgeTests(dir)
+            return
+        }
+        if args.contains("--capturetest") {
+            Task { @MainActor in await self.runCaptureTest() }
             return
         }
         if args.contains("--keystest") {
@@ -310,5 +316,116 @@ extension AppDelegate {
             isARepeat: false, keyCode: code
         ) else { return false }
         return handleKey(e)
+    }
+
+    /// Whether a screen recorder sees the pill as /hide is toggled: a recording stream of the
+    /// whole display runs throughout (like QuickTime or a meeting app), and the pill's area is
+    /// compared with the pill shown and hidden. Needs Screen Recording, so launch with
+    /// `open -n Pill.app --stdout … --args …`.
+    @MainActor
+    func runCaptureTest() async {
+        state.answer = "Capture test: this pill should show up in recordings unless /hide is on."
+        try? await Task.sleep(for: .seconds(0.8))
+        guard ScreenGrab.hasPermission else { print("SELFTEST capture no-permission"); exit(1) }
+        panel.apply(hideFromCapture: true, aboveEverything: true)
+        let probe = StreamProbe()
+        guard let screen = panel.screen ?? NSScreen.main, await probe.start(screen: screen) else {
+            print("SELFTEST capture stream-failed"); exit(1)
+        }
+        try? await Task.sleep(for: .seconds(1.5))
+        for hide in [true, false, true, false] {
+            panel.apply(hideFromCapture: hide, aboveEverything: true)
+            try? await Task.sleep(for: .seconds(0.6))
+            let shown = probe.latest
+            panel.orderOut(nil)
+            try? await Task.sleep(for: .seconds(0.6))
+            let hidden = probe.latest
+            panel.orderFrontRegardless()
+            let diff = pillDifference(shown.map { ($0, screen.frame) }, hidden.map { ($0, screen.frame) })
+            print("SELFTEST capture stream hide=\(hide) visible-in-recording=\(diff > 8) diff=\(String(format: "%.1f", diff))")
+        }
+        await probe.stop()
+        exit(0)
+    }
+
+    /// The display under the pill, captured like a screen recorder (no windows excluded).
+    @MainActor
+    private func displayPixels() async -> (image: CGImage, screen: NSRect)? {
+        guard let screen = panel.screen ?? NSScreen.main,
+              let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID,
+              let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
+              let display = content.displays.first(where: { $0.displayID == id }) else { return nil }
+        let config = SCStreamConfiguration()
+        config.width = display.width
+        config.height = display.height
+        config.showsCursor = false
+        let filter = SCContentFilter(display: display, excludingWindows: [])
+        guard let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+        else { return nil }
+        return (image, screen.frame)
+    }
+
+    /// Mean per-channel difference (0–255) over the pill's area between two captures.
+    private func pillDifference(_ a: (image: CGImage, screen: NSRect)?, _ b: (image: CGImage, screen: NSRect)?) -> Double {
+        guard let a, let b, let pa = rgba(a.image), let pb = rgba(b.image) else { return -1 }
+        let w = a.image.width, h = a.image.height
+        let sx = Double(w) / a.screen.width, sy = Double(h) / a.screen.height
+        let x0 = Int((pillTopLeft.x - a.screen.minX) * sx), y0 = Int((a.screen.maxY - pillTopLeft.y) * sy)
+        let x1 = min(w, x0 + Int(pillSize.width * sx)), y1 = min(h, y0 + Int(pillSize.height * sy))
+        var total = 0.0, n = 0.0
+        for y in max(0, y0)..<max(max(0, y0), y1) {
+            for x in max(0, x0)..<max(max(0, x0), x1) {
+                let i = (y * w + x) * 4
+                total += Double(abs(Int(pa[i]) - Int(pb[i])) + abs(Int(pa[i + 1]) - Int(pb[i + 1])) + abs(Int(pa[i + 2]) - Int(pb[i + 2]))) / 3
+                n += 1
+            }
+        }
+        return n > 0 ? total / n : -1
+    }
+
+    private func rgba(_ image: CGImage) -> [UInt8]? {
+        var px = [UInt8](repeating: 0, count: image.width * image.height * 4)
+        guard let ctx = CGContext(data: &px, width: image.width, height: image.height, bitsPerComponent: 8,
+                                  bytesPerRow: image.width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        return px
+    }
+}
+
+/// A running display recording that keeps its latest frame.
+final class StreamProbe: NSObject, SCStreamOutput {
+    private var stream: SCStream?
+    private let ci = CIContext()
+    private let lock = NSLock()
+    private var frame: CGImage?
+    var latest: CGImage? { lock.lock(); defer { lock.unlock() }; return frame }
+
+    func start(screen: NSScreen) async -> Bool {
+        guard let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID,
+              let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
+              let display = content.displays.first(where: { $0.displayID == id }) else { return false }
+        let config = SCStreamConfiguration()
+        config.width = display.width
+        config.height = display.height
+        config.minimumFrameInterval = CMTime(value: 1, timescale: 10)
+        config.showsCursor = false
+        let s = SCStream(filter: SCContentFilter(display: display, excludingWindows: []), configuration: config, delegate: nil)
+        do {
+            try s.addStreamOutput(self, type: .screen, sampleHandlerQueue: .global())
+            try await s.startCapture()
+        } catch { return false }
+        stream = s
+        try? await Task.sleep(for: .seconds(0.5))
+        return true
+    }
+
+    func stop() async { try? await stream?.stopCapture() }
+
+    func stream(_ stream: SCStream, didOutputSampleBuffer buffer: CMSampleBuffer, of type: SCStreamOutputType) {
+        guard let px = buffer.imageBuffer,
+              let img = ci.createCGImage(CIImage(cvPixelBuffer: px), from: CGRect(x: 0, y: 0, width: CVPixelBufferGetWidth(px), height: CVPixelBufferGetHeight(px)))
+        else { return }
+        lock.lock(); frame = img; lock.unlock()
     }
 }
