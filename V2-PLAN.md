@@ -69,6 +69,25 @@ Acceptance:
 - One real-Claude run clicks a button in the test window and finishes. A second real run clicks in a new TextEdit document, then closes it without saving.
 - `./build.sh`, `swift test`, `--selftest`, `--commands`, `--keystest` all pass.
 
+### Phase 0 results (2026-12-13)
+
+| Question | Answer | Evidence |
+| --- | --- | --- |
+| HTTP MCP with a bearer header in `-p` stream-json mode | **Works.** `mcp_servers: pill:connected` in the init event; tools listed and called. | `--agenttest --live`: observe → click → finish in 7.3 s |
+| Tool-call timeout vs 25 s approval | **No problem.** A 30 s tool call returns normally with the CLI's default timeout and with `MCP_TOOL_TIMEOUT=60000` (which Pill sets anyway). | `--agentprobe timeout-default` 34.1 s, `timeout-raised` 32.6 s |
+| Images in tool results | **Reach the model.** A solid magenta JPEG was described as "magenta". | `--agentprobe image` |
+| `session_id` and resume | **Both work.** The ID is in the init and result events; a new process with `--resume <id>` recalled a codeword from the first run. | `--agentprobe resume` |
+| Clicking without moving the pointer | **Not possible.** A click posted to one app's process (`postToPid`, with its window number set) neither moves the pointer nor activates the app, but it isn't delivered either: not to Pill's own window (even a button that takes the first click), and not to TextEdit's "bold" toggle. | `--agentprobe pointer`, `pointer --eager`, `pointer-textedit` |
+
+**Pointer decision:** Accessibility actions are the only way to act without moving the pointer, and they cover the controls tried so far (test window buttons; TextEdit's formatting bar). The synthetic-click fallback (Phase 2) brings the app forward and clicks at the system level, which moves the pointer, so it **always asks for approval** ("this will move your pointer"), then puts the pointer back with a tagged move.
+
+**Other Phase 0 findings:**
+- `AXPress` on Pill's own windows reports failure (-25200) while working, and other apps do the same at times. The click tool lets the observed change decide, and reports an error only when nothing changed.
+- The change summary has to compare values, not just labels: a toggle (TextEdit's "align center") changes only its value. Fixed, and confirmed with a second live run.
+- `swift test` alone runs no tests with Command Line Tools only: SwiftPM enables Swift Testing only when the framework path is given on its command line. `./test.sh` does that (with Xcode, `swift test` works).
+- The CLI config is written per process (`agent-mcp-<pid>.json`), so a self-test running next to Pill can't overwrite or delete the live one.
+- The agent uses `--system-prompt` (replacing Claude Code's coding-oriented default prompt) rather than `--append-system-prompt`. The agent has no coding tools, and the default prompt is about files and shells.
+
 ## Phase 1: second cursor and `/point` (this run)
 
 Build:

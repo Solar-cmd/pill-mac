@@ -1,0 +1,111 @@
+import Foundation
+
+/// A tool the agent can call: its name, what it's for, and its arguments. The JSON schema the
+/// model sees and the argument validation both come from this one description.
+struct ToolSpec {
+    /// One argument. Validation is strict: wrong types, out-of-range values and unknown
+    /// arguments are refused before a tool runs.
+    struct Param {
+        enum Kind { case string(maxLength: Int), integer(min: Int, max: Int), boolean, choice([String]) }
+        let name: String
+        let kind: Kind
+        let required: Bool
+        let help: String
+    }
+
+    /// Whether the tool changes anything. Mutating calls run one at a time and, from Phase 2,
+    /// go through the policy engine; read-only calls may run alongside each other.
+    let mutates: Bool
+    let name: String
+    let help: String
+    let params: [Param]
+
+    var schema: [String: Any] {
+        var props: [String: Any] = [:]
+        for p in params {
+            var s: [String: Any] = ["description": p.help]
+            switch p.kind {
+            case .string(let max): s["type"] = "string"; s["maxLength"] = max
+            case .integer(let lo, let hi): s["type"] = "integer"; s["minimum"] = lo; s["maximum"] = hi
+            case .boolean: s["type"] = "boolean"
+            case .choice(let values): s["type"] = "string"; s["enum"] = values
+            }
+            props[p.name] = s
+        }
+        return ["type": "object", "properties": props,
+                "required": params.filter(\.required).map(\.name),
+                "additionalProperties": false]
+    }
+
+    var listing: [String: Any] { ["name": name, "description": help, "inputSchema": schema] }
+
+    /// The arguments, checked against the spec, or a sentence the model can act on.
+    func validate(_ args: [String: Any]) -> Result<[String: Any], ToolError> {
+        let known = Set(params.map(\.name))
+        if let extra = args.keys.sorted().first(where: { !known.contains($0) }) {
+            return .failure(ToolError("unknown argument '\(extra)' for \(name)"))
+        }
+        var out: [String: Any] = [:]
+        for p in params {
+            guard let v = args[p.name], !(v is NSNull) else {
+                if p.required { return .failure(ToolError("missing required argument '\(p.name)' for \(name)")) }
+                continue
+            }
+            switch p.kind {
+            case .string(let max):
+                guard let s = v as? String else { return .failure(ToolError("'\(p.name)' must be a string")) }
+                guard s.count <= max else { return .failure(ToolError("'\(p.name)' is longer than \(max) characters")) }
+                out[p.name] = s
+            case .integer(let lo, let hi):
+                // JSON numbers arrive as NSNumber; refuse booleans and fractions.
+                guard let n = v as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
+                      n.doubleValue == n.doubleValue.rounded() else {
+                    return .failure(ToolError("'\(p.name)' must be an integer"))
+                }
+                guard (lo...hi).contains(n.intValue) else {
+                    return .failure(ToolError("'\(p.name)' must be between \(lo) and \(hi)"))
+                }
+                out[p.name] = n.intValue
+            case .boolean:
+                guard let n = v as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() else {
+                    return .failure(ToolError("'\(p.name)' must be true or false"))
+                }
+                out[p.name] = n.boolValue
+            case .choice(let values):
+                guard let s = v as? String, values.contains(s) else {
+                    return .failure(ToolError("'\(p.name)' must be one of: \(values.joined(separator: ", "))"))
+                }
+                out[p.name] = s
+            }
+        }
+        return .success(out)
+    }
+}
+
+/// A failed tool call, phrased for the model ("element e12 no longer exists; observe again").
+struct ToolError: Error, Equatable {
+    let message: String
+    init(_ message: String) { self.message = message }
+}
+
+/// What a tool returns: text (JSON for structured results) and, sometimes, an image.
+struct ToolResult {
+    var text: String
+    var imageJPEG: Data?
+    var isError = false
+
+    static func error(_ e: ToolError) -> ToolResult { ToolResult(text: e.message, isError: true) }
+
+    static func json(_ object: Any) -> ToolResult {
+        let data = (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])) ?? Data()
+        return ToolResult(text: String(data: data, encoding: .utf8) ?? "{}")
+    }
+
+    var content: [[String: Any]] {
+        var c: [[String: Any]] = [["type": "text", "text": text]]
+        if let imageJPEG {
+            c.append(["type": "image", "data": imageJPEG.base64EncodedString(), "mimeType": "image/jpeg"])
+        }
+        return c
+    }
+}

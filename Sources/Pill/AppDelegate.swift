@@ -74,6 +74,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         doubleShift.onTrigger = { [weak self] in self?.toggle() }
         doubleShift.start()
 
+        if let i = CommandLine.arguments.firstIndex(of: "--agentprobe"), i + 1 < CommandLine.arguments.count {
+            runAgentProbe(CommandLine.arguments[i + 1])
+            return
+        }
+        if let i = CommandLine.arguments.firstIndex(of: "--agenttest") {
+            runAgentTest(Array(CommandLine.arguments[(i + 1)...]))
+            return
+        }
         if let i = CommandLine.arguments.firstIndex(of: "--selftest") {
             runSelfTest(Array(CommandLine.arguments[(i + 1)...]))
             return
