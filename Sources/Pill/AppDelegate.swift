@@ -3,25 +3,25 @@ import Combine
 import SwiftUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    private let state = AppState()
-    private var panel: PillPanel!
-    private var host: NSHostingView<PillView>!
-    private let doubleShift = DoubleShiftDetector()
-    private var selfTestWatch: AnyCancellable?
+    let state = AppState()
+    var panel: PillPanel!
+    var host: NSHostingView<PillView>!
+    let doubleShift = DoubleShiftDetector()
+    var selfTestWatch: AnyCancellable?
 
     // Cursor following
-    private var displayLink: CADisplayLink?
-    private var lastTick: CFTimeInterval = 0
-    private var pillSize = Metrics.emptySize
-    private var pillTopLeft = NSPoint.zero
-    private var settledFrames = 0
-    private var mouseMonitor: Any?
-    private var termSource: DispatchSourceSignal?
+    var displayLink: CADisplayLink?
+    var lastTick: CFTimeInterval = 0
+    var pillSize = Metrics.emptySize
+    var pillTopLeft = NSPoint.zero
+    var settledFrames = 0
+    var mouseMonitor: Any?
+    var termSource: DispatchSourceSignal?
     /// Whether your typing goes to the pill. Tracked here because a non-activating panel can
     /// still report itself as key after you click into another app.
-    private var pillHasKeys = false
-    private var followCursor = true
-    private let cursorGap = CGSize(width: 18, height: 16)   // pill corner offset from the pointer
+    var pillHasKeys = false
+    var followCursor = true
+    let cursorGap = CGSize(width: 18, height: 16)   // pill corner offset from the pointer
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         installEditMenu()
@@ -88,7 +88,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Hidden main menu so ⌘C / ⌘V / ⌘X / ⌘A / ⌘Z work in the text field.
-    private func installEditMenu() {
+    func installEditMenu() {
         let main = NSMenu()
         let editItem = NSMenuItem()
         main.addItem(editItem)
@@ -107,7 +107,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: Show / hide
 
-    private func toggle() {
+    func toggle() {
         if panel.isVisible && state.isShown {
             // Open and typing → close. Open but you clicked away → take the keyboard back.
             if pillHasKeys && panel.isKeyWindow { hide() } else { focus() }
@@ -116,7 +116,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func present(focus takeFocus: Bool = true) {
+    func present(focus takeFocus: Bool = true) {
         state.reset()
         state.isShown = false
         pillSize = Metrics.emptySize           // don't place using the previous answer's size
@@ -146,13 +146,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func focus() {
+    func focus() {
         panel.makeKeyAndOrderFront(nil)
         panel.makeFirstResponder(state.textView)
         pillHasKeys = true
     }
 
-    private func hide() {
+    func hide() {
         state.saveLastChat()
         pillHasKeys = false
         state.cancel()
@@ -180,7 +180,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if settledFrames > 20 { link.isPaused = true }
     }
 
-    private func wakeTracking() {
+    func wakeTracking() {
         guard followCursor, panel != nil, panel.isVisible, let link = displayLink, link.isPaused else { return }
         settledFrames = 0
         lastTick = 0
@@ -191,7 +191,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// or bottom edge it switches to the other side of the pointer; because only this one point
     /// is eased, the switch is a smooth slide rather than a jump. The pill always stays on screen.
     @discardableResult
-    private func updatePlacement(snap: Bool, dt: CFTimeInterval = 1.0 / 60) -> Bool {
+    func updatePlacement(snap: Bool, dt: CFTimeInterval = 1.0 / 60) -> Bool {
         let mouse = NSEvent.mouseLocation
         let screen = NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main
         let vf = screen?.visibleFrame ?? .zero
@@ -206,7 +206,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let roomyBelow = mouse.y - gap.height - h >= vf.minY + 60
         // While the command list is open, don't jump above/below the cursor; the clamp below
         // just slides the pill up if the list would run off the bottom.
-        let flipY = !state.commandHints.isEmpty ? state.flipY : (state.flipY ? !roomyBelow : !fitsBelow)
+        let flipY = state.hintsOpen && !state.commandHints.isEmpty ? state.flipY : (state.flipY ? !roomyBelow : !fitsBelow)
         if flipX != state.flipX { state.flipX = flipX }
         if flipY != state.flipY { state.flipY = flipY }
 
@@ -235,189 +235,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return pillTopLeft.x == left && pillTopLeft.y == top
     }
 
-    private func applySettings() {
+    func applySettings() {
         panel.apply(hideFromCapture: Settings.hideFromCapture, aboveEverything: Settings.aboveEverything)
     }
 
-    // MARK: Self-test (no screen-recording permission needed)
-    // Pill.app/Contents/MacOS/Pill --selftest <out-dir> "<question>" [--local]
-    // Saves PNGs of the pill (drawn by the app itself) and prints frames + the answer.
-
-    private func runSelfTest(_ args: [String]) {
-        let dir = URL(fileURLWithPath: args.first ?? NSTemporaryDirectory())
-        let question = args.count > 1 ? args[1] : "Why is the sky blue?"
-        let forceLocal = args.contains("--local")
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-
-        followCursor = false
-        panel.allowsKey = false
-        present(focus: false)
-        if args.contains("--typing") {
-            // Types a sentence key by key (like a person) and samples the text view's line count
-            // at 240 Hz: a single-line sentence briefly showing 2 lines is the wrap flicker.
-            panel.allowsKey = true
-            panel.makeKeyAndOrderFront(nil)
-            panel.makeFirstResponder(state.textView)
-            let sentence = Array("what is the population of the largest city in japan")
-            var i = 0, samples = 0, wrapped = 0, maxLines = 0
-            let sampler = Timer(timeInterval: 1.0 / 240, repeats: true) { _ in
-                guard let tv = self.state.textView, let lm = tv.layoutManager, let tc = tv.textContainer else { return }
-                lm.ensureLayout(for: tc)
-                var lines = 0
-                lm.enumerateLineFragments(forGlyphRange: lm.glyphRange(for: tc)) { _, _, _, _, _ in lines += 1 }
-                samples += 1
-                maxLines = max(maxLines, lines)
-                let fits = Metrics.width(tv.string, font: Metrics.inputFont) + 12 <= Metrics.maxInner - Metrics.chipWidth(self.state.chip)
-                if lines > 1 && fits { wrapped += 1 }
-            }
-            RunLoop.main.add(sampler, forMode: .common)
-            Timer.scheduledTimer(withTimeInterval: 0.07, repeats: true) { t in
-                guard i < sentence.count else {
-                    t.invalidate()
-                    self.after(0.6) {
-                        sampler.invalidate()
-                        print("SELFTEST typing samples=\(samples) wrapped-samples=\(wrapped) maxLines=\(maxLines) colorSets=\(PillTextField.colorSets)")
-                        exit(0)
-                    }
-                    return
-                }
-                self.state.textView?.insertText(String(sentence[i]), replacementRange: NSRange(location: NSNotFound, length: 0))
-                i += 1
-            }
-            return
-        }
-        if args.contains("--selection") {
-            after(1.0) {
-                print("SELFTEST ax-allowed=\(Selection.isAllowed) frontmost=\(NSWorkspace.shared.frontmostApplication?.localizedName ?? "-")")
-                print("SELFTEST selection=\(self.state.selectionAtOpen ?? "-")")
-                print("SELFTEST selection-now=\(Selection.read() ?? "-")")
-                exit(0)
-            }
-            return
-        }
-        if args.contains("--commands") {
-            after(0.4) {
-                self.state.inputEdited("/")
-                self.after(0.5) {
-                    self.snapshot("c1-list", dir)
-                    print("SELFTEST shown=\(self.state.shownHints.map(\.name)) total=\(self.state.commandHints.count)")
-                    for _ in 0..<(ProcessInfo.processInfo.environment["PILL_HINT_STEPS"].flatMap(Int.init) ?? 8) { _ = self.state.moveHint(1) }
-                    self.after(0.5) {
-                        self.snapshot("c2-scrolled", dir)
-                        print("SELFTEST selected=\(self.state.selectedHint?.name ?? "-") shown=\(self.state.shownHints.map(\.name))")
-                        self.state.inputEdited("/scr")
-                        _ = self.state.completeHint()
-                        self.state.inputEdited("what app is this")
-                        self.after(0.5) {
-                            self.snapshot("c3-chip", dir)
-                            print("SELFTEST chip=\(self.state.chip ?? "-") input=\(self.state.input)")
-                            self.state.reset()
-                            self.state.inputEdited("/long why")
-                            print("SELFTEST typed-chip=\(self.state.chip ?? "-") input=\(self.state.input)")
-                            _ = self.state.removeChip()
-                            print("SELFTEST after-backspace chip=\(self.state.chip ?? "-")")
-                            self.state.input = ""
-                            self.state.inputEdited("/hide ")
-                            self.state.submit()
-                            print("SELFTEST hide-toggle=\(Settings.hideFromCapture) msg=\(self.state.answer)")
-                            self.state.inputEdited("/hide ")
-                            self.state.submit()
-                            print("SELFTEST hide-toggle=\(Settings.hideFromCapture)")
-                            // Tab tag = one message; Enter = this conversation; saved default untouched.
-                            let saved = Settings.model
-                            self.state.inputEdited("/opus ")
-                            self.state.inputEdited("say hi")
-                            self.state.submit()
-                            print("SELFTEST oneoff footnote=\(self.state.footnote ?? "-") convo-model=\(self.state.model) saved=\(Settings.model)")
-                            self.state.reset()
-                            self.state.inputEdited("/haiku")
-                            self.state.submitOrComplete()
-                            print("SELFTEST enter convo-model=\(self.state.model) saved=\(Settings.model) msg=\(self.state.answer)")
-                            self.state.reset()
-                            print("SELFTEST after-close convo-model=\(self.state.model) saved-unchanged=\(Settings.model == saved)")
-                            self.state.inputEdited("/son")
-                            print("SELFTEST defaultable=\(self.state.defaultableCommand ?? "-")")
-                            _ = self.state.saveAsDefault()
-                            print("SELFTEST shift-enter saved=\(Settings.model) msg=\(self.state.answer) input='\(self.state.input)'")
-                            exit(0)
-                        }
-                    }
-                }
-            }
-            return
-        }
-        after(0.4) {
-            self.snapshot("1-empty", dir)
-            self.state.textView?.string = question
-            self.state.inputEdited(question)
-            let typingDelay = ProcessInfo.processInfo.environment["PILL_TYPING_DELAY"].flatMap(Double.init) ?? 0.4
-            self.after(typingDelay) {
-                self.snapshot("2-typed", dir)
-                let started = Date()
-                self.state.submit(forceLocal: forceLocal)
-                var ttft: AnyCancellable?
-                ttft = self.state.$answer.filter { !$0.isEmpty }.first().sink { _ in
-                    print("SELFTEST first-word=\(String(format: "%.2f", Date().timeIntervalSince(started)))s")
-                    _ = ttft
-                }
-                self.after(0.3) { self.snapshot("3-thinking", dir) }
-                self.selfTestWatch = Timer.publish(every: 0.25, on: .main, in: .common).autoconnect()
-                    .filter { _ in !self.state.isLoading && self.state.hasAnswer }.first().sink { _ in
-                    self.after(0.7) {
-                        self.snapshot("4-answer", dir)
-                        if args.contains("--scroll") {
-                            print("SELFTEST maxScroll=\(Int(self.state.answerMaxScroll)) scrolled=\(self.state.scrollAnswer(by: 220))")
-                            self.after(0.6) {
-                                self.snapshot("4b-scrolled", dir)
-                                print("SELFTEST footnote=\(self.state.footnote ?? "-") words=\(self.state.answer.split(separator: " ").count)")
-                                exit(0)
-                            }
-                            return
-                        }
-                        if let i = args.firstIndex(of: "--then"), i + 1 < args.count {
-                            print("SELFTEST first=\(self.state.answer)")
-                            let follow = args[i + 1]
-                            self.state.textView?.string = follow
-                            self.state.inputEdited(follow)
-                            self.after(0.5) {
-                                self.snapshot("5-replying", dir)
-                                self.state.submit(forceLocal: forceLocal)
-                                self.selfTestWatch = Timer.publish(every: 0.25, on: .main, in: .common).autoconnect()
-                                    .filter { _ in !self.state.isLoading && self.state.hasAnswer }.first().sink { _ in
-                                        self.after(0.7) {
-                                            self.snapshot("6-followup", dir)
-                                            print("SELFTEST history=\(self.state.history.count)")
-                                            print("SELFTEST followup=\(self.state.error ?? self.state.answer)")
-                                            self.state.claude.discardWarm()
-                                            self.state.local.shutdown()
-                                            exit(0)
-                                        }
-                                    }
-                            }
-                            return
-                        }
-                        print("SELFTEST seconds=\(String(format: "%.1f", Date().timeIntervalSince(started)))")
-                        print("SELFTEST footnote=\(self.state.footnote ?? "-")")
-                        print("SELFTEST error=\(self.state.error ?? "-")")
-                        print("SELFTEST answer=\(self.state.answer)")
-                        print("SELFTEST question-color=\(self.state.textView?.textColor?.alphaComponent ?? -1) dimmed-state=\(self.state.showingAnsweredMessage) sel=\(self.state.textView?.selectedRange().length ?? -1)")
-                        self.state.claude.discardWarm()
-                        self.state.local.shutdown()
-                        exit(0)
-                    }
-                }
-            }
-        }
-    }
-
-    private func after(_ s: TimeInterval, _ block: @escaping () -> Void) {
+    func after(_ s: TimeInterval, _ block: @escaping () -> Void) {
         DispatchQueue.main.asyncAfter(deadline: .now() + s, execute: block)
     }
 
-    private func snapshot(_ name: String, _ dir: URL) {
-        guard let v = panel.contentView, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return }
-        v.cacheDisplay(in: v.bounds, to: rep)
-        try? rep.representation(using: .png, properties: [:])?.write(to: dir.appendingPathComponent("\(name).png"))
-        print("SELFTEST \(name) frame=\(Int(panel.frame.width))x\(Int(panel.frame.height)) key=\(panel.isKeyWindow)")
-    }
 }

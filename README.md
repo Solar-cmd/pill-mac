@@ -102,6 +102,16 @@ Needs only the Xcode Command Line Tools (`xcode-select --install`).
 
 `build.sh` makes a universal `Pill.app`; `make-dmg.sh` also packages it as a DMG.
 
+### Self-tests
+
+The app has a headless test mode that never takes your keyboard. It saves PNG snapshots of the pill (drawn by the app itself, so no Screen Recording is needed) and prints `SELFTEST` lines:
+
+```bash
+Pill.app/Contents/MacOS/Pill --selftest /tmp/pill "What is 2+2?" --then "Times ten?"
+```
+
+Other modes: `--local` (offline model), `--scroll` (with a `/long` question), `--commands` (command list, tags, model switching), `--typing` (measures text wrapping while typing) and `--edge` (retry after errors, offline images, a 20k-character paste, a very long answer, and offline-model start-up).
+
 ## Privacy
 
 - Your questions go to Claude through your own Claude Code login. Pill doesn't store them; conversations exist only while the pill is open.

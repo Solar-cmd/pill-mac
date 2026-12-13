@@ -2,36 +2,6 @@ import AppKit
 import Combine
 import Network
 
-enum Settings {
-    private static let d = UserDefaults.standard
-
-    static var hideFromCapture: Bool {
-        get { d.object(forKey: "hideFromCapture") as? Bool ?? true }
-        set { d.set(newValue, forKey: "hideFromCapture") }
-    }
-    static var aboveEverything: Bool {
-        get { d.object(forKey: "aboveEverything") as? Bool ?? true }
-        set { d.set(newValue, forKey: "aboveEverything") }
-    }
-    /// Claude CLI model alias: haiku / sonnet / opus
-    static var model: String {
-        get { d.string(forKey: "model") ?? "sonnet" }
-        set { d.set(newValue, forKey: "model") }
-    }
-    /// auto (Claude, local when offline) / local / claude
-    static var backend: String {
-        get { d.string(forKey: "backend") ?? "auto" }
-        set { d.set(newValue, forKey: "backend") }
-    }
-}
-
-struct SlashCommand {
-    let name: String
-    let args: String
-    let help: String
-    var usage: String { "/\(name)" }
-}
-
 final class AppState: ObservableObject {
     @Published var input = ""
     @Published var answer = ""
@@ -42,54 +12,35 @@ final class AppState: ObservableObject {
     @Published var hintStart = 0             // first row shown when the list scrolls
     @Published var chip: String?             // command turned into a tag in front of the message
     static let visibleHints = 6
+    var hintsCache: [SlashCommand] = []
 
     // Enter on /haiku /sonnet /opus /local /claude /auto changes these for the conversation
     // (until the pill closes); Tab makes a tag that applies to one message only.
-    private var sessionModel: String?
-    private var sessionBackend: String?
+    var sessionModel: String?
+    var sessionBackend: String?
     var model: String { sessionModel ?? Settings.model }
     var backend: String { sessionBackend ?? Settings.backend }
     static let modelNames = ["haiku", "sonnet", "opus"]
     static let backendNames = ["local", "claude", "auto"]
-    private var savingDefault = false
+    var savingDefault = false
     /// Text highlighted in the app you were in when the pill opened, for /clip.
     @Published var selectionAtOpen: String?
 
-    /// The model/backend command Shift+Enter would save, if one is picked.
-    var defaultableCommand: String? {
-        let name: String?
-        if let chip, input.trimmingCharacters(in: .whitespaces).isEmpty { name = chip }
-        else if chip == nil { name = selectedHint?.name }
-        else { name = nil }
-        guard let name, Self.modelNames.contains(name) || Self.backendNames.contains(name) else { return nil }
-        return name
-    }
-
-    /// Shift+Enter on /opus, /local …: make it the saved default. Returns false if nothing to save.
-    func saveAsDefault() -> Bool {
-        guard let name = defaultableCommand else { return false }
-        chip = nil
-        input = "/\(name)"
-        savingDefault = true
-        submit()
-        savingDefault = false
-        return true
-    }
     @Published var flipX = false             // pill sits left of the cursor (near right edge)
     @Published var flipY = false             // pill sits above the cursor (near bottom edge)
     @Published var footnote: String?          // e.g. "Qwen3 1.7B · offline"
-    @Published private(set) var isOnline = true
+    @Published var isOnline = true
 
     /// The conversation so far; it lasts while the pill is open.
     struct Turn { let user: String; let assistant: String }
-    private(set) var history: [Turn] = []
-    private var pendingQuestion: String?
+    var history: [Turn] = []
+    var pendingQuestion: String?
     /// The text that produced the answer on screen (shown dimmed and pre-selected).
-    @Published private(set) var lastSubmitted: String?
+    @Published var lastSubmitted: String?
     /// The answer area is showing a command's result, not a reply from a model.
-    @Published private(set) var isCommandOutput = false
+    @Published var isCommandOutput = false
     /// `/long` with no question: the next message gets a detailed answer.
-    @Published private(set) var nextDetailed = false
+    @Published var nextDetailed = false
     /// Keyboard scrolling of answers taller than the pill (clicks pass through the pill).
     @Published var answerScrollY: CGFloat = 0
     var answerMaxScroll: CGFloat = 0
@@ -100,34 +51,7 @@ final class AppState: ObservableObject {
 
     let claude = ClaudeRunner()
     let local = LocalRunner()
-    private let pathMonitor = NWPathMonitor()
-
-    /// Every command is one word. /screen and /long take your message after them.
-    var commands: [SlashCommand] {
-        func mark(_ on: Bool) -> String { on ? " · on" : " · off" }
-        func current(_ m: String) -> String { model == m && backend != "local" ? " · current" : "" }
-        return [
-            .init(name: "screen", args: "question", help: "ask about your screen"),
-            .init(name: "long", args: "question", help: "a detailed answer"),
-            .init(name: "highlight", args: "question",
-                  help: "ask about highlighted text" + (selectionAtOpen != nil ? " · found" : "")),
-            .init(name: "clip", args: "question", help: "ask about what you copied"),
-            .init(name: "last", args: "", help: "bring back your last chat"),
-            .init(name: "haiku", args: "", help: "fastest Claude" + current("haiku")),
-            .init(name: "sonnet", args: "", help: "balanced Claude" + current("sonnet")),
-            .init(name: "opus", args: "", help: "smartest Claude" + current("opus")),
-            .init(name: "auto", args: "", help: "Claude, offline backup"),
-            .init(name: "local", args: "", help: "always use the offline model"),
-            .init(name: "claude", args: "", help: "always use Claude"),
-            .init(name: "hide", args: "", help: "hide from screen sharing" + mark(Settings.hideFromCapture)),
-            .init(name: "top", args: "", help: "stay above everything" + mark(Settings.aboveEverything)),
-            .init(name: "new", args: "", help: "start a new conversation"),
-            .init(name: "login", args: "", help: "start Pill at login" + mark(LoginItem.isOn)),
-            .init(name: "status", args: "", help: "current settings"),
-            .init(name: "help", args: "", help: "list commands"),
-            .init(name: "quit", args: "", help: "quit Pill"),
-        ]
-    }
+    let pathMonitor = NWPathMonitor()
 
     init() {
         pathMonitor.pathUpdateHandler = { [weak self] path in
@@ -149,12 +73,23 @@ final class AppState: ObservableObject {
     /// An answer is on screen and a new message is being typed under it.
     var isComposingReply: Bool { hasAnswer && !isLoading && !isCommandOutput && input != lastSubmitted }
 
-    /// Matching commands while the user is typing a slash command.
-    var commandHints: [SlashCommand] {
-        guard chip == nil, !showingAnsweredMessage, !isLoading, input.hasPrefix("/"), !input.contains("\n") else { return [] }
-        let typed = input.dropFirst().split(separator: " ", maxSplits: 1).first.map(String.init) ?? ""
-        return commands.filter { typed.isEmpty || $0.name.hasPrefix(typed.lowercased()) }
+    /// The command list is showing (cheap; checked every animation frame).
+    var hintsOpen: Bool {
+        chip == nil && !isLoading && input.hasPrefix("/") && !input.contains("\n") && !showingAnsweredMessage
     }
+
+    /// Matching commands while the user is typing a slash command. Remembered between calls:
+    /// the view asks for it several times per update.
+    var commandHints: [SlashCommand] {
+        guard hintsOpen else { return [] }
+        let key = "\(input)|\(selectionAtOpen != nil)|\(model)|\(backend)|\(Settings.hideFromCapture)|\(Settings.aboveEverything)|\(LoginItem.isOn)"
+        if key == hintsKey { return hintsCache }
+        let typed = input.dropFirst().split(separator: " ", maxSplits: 1).first.map { $0.lowercased() } ?? ""
+        hintsCache = commands.filter { typed.isEmpty || $0.name.hasPrefix(typed) }
+        hintsKey = key
+        return hintsCache
+    }
+    var hintsKey = ""
 
     var selectedHint: SlashCommand? {
         let hints = commandHints
@@ -187,7 +122,7 @@ final class AppState: ObservableObject {
         return true
     }
 
-    private func setChip(_ name: String, message: String) {
+    func setChip(_ name: String, message: String) {
         chip = name
         if Self.modelNames.contains(name) { claude.prewarm(model: name) }   // ready for the one-off
         input = message
@@ -247,7 +182,11 @@ final class AppState: ObservableObject {
         return true
     }
 
+    /// Bumped by every cancel/new message, so slow async work (a screenshot) can tell it's stale.
+    var requestID = 0
+
     func cancel() {
+        requestID += 1
         deltaBuffer = ""
         flushScheduled = false
         claude.cancel()
@@ -277,17 +216,19 @@ final class AppState: ObservableObject {
 
     // MARK: Streaming: batch words into ~30 UI updates per second instead of one per token.
 
-    private var deltaBuffer = ""
-    private var flushScheduled = false
+    var deltaBuffer = ""
+    var flushScheduled = false
 
-    private func appendDelta(_ t: String) {
+    func appendDelta(_ t: String) {
         deltaBuffer += t
         guard !flushScheduled else { return }
         flushScheduled = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0 / 30) { [weak self] in self?.flushDeltas() }
+        // Very long answers cost more to lay out, so they refresh a little less often.
+        let interval = answer.utf8.count > 4_000 ? 1.0 / 12 : 1.0 / 30
+        DispatchQueue.main.asyncAfter(deadline: .now() + interval) { [weak self] in self?.flushDeltas() }
     }
 
-    private func flushDeltas() {
+    func flushDeltas() {
         flushScheduled = false
         guard !deltaBuffer.isEmpty else { return }
         answer += deltaBuffer
@@ -311,14 +252,14 @@ final class AppState: ObservableObject {
         claude.discardWarm()
     }
 
-    private func clearCommandOutput() {
+    func clearCommandOutput() {
         answer = ""
         error = nil
         isCommandOutput = false
     }
 
     /// Wraps the new message with the earlier turns so Claude keeps the context.
-    private func withHistory(_ q: String) -> String {
+    func withHistory(_ q: String) -> String {
         guard !history.isEmpty else { return q }
         let convo = history.suffix(10)
             .map { "User: \($0.user)\nAssistant: \($0.assistant)" }
@@ -338,7 +279,8 @@ final class AppState: ObservableObject {
             if chip == "long" && text.isEmpty { return }   // waiting for the question
             q = text.isEmpty ? "/\(chip)" : "/\(chip) \(text)"
         }
-        guard !q.isEmpty, !showingAnsweredMessage else { return }   // Enter on the old message does nothing
+        // Enter on the message that was just answered does nothing, unless it failed: then it retries.
+        guard !q.isEmpty, !showingAnsweredMessage || error != nil else { return }
         cancel()
         isCommandOutput = false
         lastSubmitted = input
@@ -463,65 +405,7 @@ final class AppState: ObservableObject {
         }
     }
 
-    private func askAboutScreen(_ question: String) {
-        guard ScreenGrab.hasPermission else {
-            CGRequestScreenCaptureAccess()   // shows macOS's prompt and lists Pill in System Settings
-            error = "/screen needs Screen Recording permission. Allow Pill in System Settings → Privacy & Security → Screen & System Audio Recording, then reopen Pill."
-            return
-        }
-        isLoading = true
-        Task { @MainActor in
-            do {
-                let jpeg = try await ScreenGrab.capture()
-                guard self.isLoading else { return }   // cancelled meanwhile
-                self.askWithImage(question, image: jpeg, note: "with screenshot", label: "[shared a screenshot] ")
-            } catch {
-                self.finish("Couldn't capture the screen: \(error.localizedDescription)")
-            }
-        }
-    }
-
-    /// Sends an image (screenshot or copied picture) with the question. Images need Claude.
-    private func askWithImage(_ question: String, image: Data, note: String, label: String) {
-        isLoading = true
-        footnote = note
-        pendingQuestion = label + question
-        claude.run(
-            prompt: withHistory(question),
-            image: image,
-            model: model,
-            onDelta: { [weak self] t in self?.appendDelta(t) },
-            onResult: { [weak self] r in
-                guard let self else { return }
-                self.flushDeltas()
-                if self.answer.isEmpty { self.answer = r }
-            },
-            onFinish: { [weak self] err in self?.finish(err) })
-    }
-
-    // MARK: Last chat
-
-    func saveLastChat() { LastChat.save(history) }
-
-    private func restoreLastChat() {
-        let turns = LastChat.load()
-        guard let last = turns.last else {
-            isCommandOutput = true
-            input = ""
-            answer = "No earlier conversation yet."
-            return
-        }
-        history = turns
-        input = last.user
-        lastSubmitted = last.user
-        answer = last.assistant
-        isCommandOutput = false
-        footnote = "Last chat · \(turns.count) message\(turns.count == 1 ? "" : "s")"
-        selectMessage()   // type to reply and keep going
-        prepare()
-    }
-
-    private func finish(_ err: String?) {
+    func finish(_ err: String?) {
         flushDeltas()
         isLoading = false
         if let err {
@@ -536,108 +420,12 @@ final class AppState: ObservableObject {
     }
 
     /// Select the sent message so typing replaces it with a reply.
-    private func selectMessage() {
+    func selectMessage() {
         DispatchQueue.main.async { [weak self] in
             guard let self, let tv = self.textView, self.showingAnsweredMessage else { return }
             tv.setSelectedRange(NSRange(location: 0, length: (tv.string as NSString).length))
         }
     }
 
-    // MARK: Slash commands
 
-    private func runCommand(_ text: String) {
-        let parts = text.dropFirst().split(separator: " ").map { $0.lowercased() }
-        let name = parts.first ?? ""
-        let arg = parts.count > 1 ? parts[1] : nil
-
-        func onOff(_ current: Bool) -> Bool? {
-            switch arg {
-            case "on", "yes", "true": return true
-            case "off", "no", "false": return false
-            case nil: return !current           // bare command toggles
-            default: return nil
-            }
-        }
-
-        switch name {
-        case "long":
-            nextDetailed = true
-            answer = "Your next answer will be detailed."
-        case "new", "clear":
-            saveLastChat()
-            history = []
-            answer = "Started a new conversation."
-        case "help", "":
-            answer = commands.map { "\($0.usage) — \($0.help)" }.joined(separator: "\n")
-                + "\n\nTab or Enter picks a command; /screen and /long take your message after them."
-        case "haiku", "sonnet", "opus", "model":
-            let m = name == "model" ? (arg ?? "") : name
-            guard Self.modelNames.contains(m) else {
-                answer = "Use /haiku, /sonnet or /opus. Now: \(model.capitalized)."
-                return
-            }
-            if savingDefault {
-                Settings.model = m
-                sessionModel = nil
-                if Settings.backend == "local" { Settings.backend = "auto" }
-                if sessionBackend == "local" { sessionBackend = nil }
-                answer = "Claude \(m.capitalized) is now your default."
-                return
-            }
-            sessionModel = m
-            if backend == "local" { sessionBackend = "auto" }
-            answer = "Using Claude \(m.capitalized) for this conversation."
-        case let n where savingDefault && Self.backendNames.contains(n):
-            Settings.backend = name
-            sessionBackend = nil
-            answer = switch name {
-            case "local": "The offline model is now your default."
-            case "claude": "Claude (even offline) is now your default."
-            default: "Claude, with the offline model as backup, is now your default."
-            }
-        case "auto":
-            sessionBackend = "auto"
-            answer = "For this conversation: Claude, and \(LocalRunner.displayName) when you're offline."
-        case "local":
-            sessionBackend = "local"
-            answer = LocalRunner.isInstalled
-                ? "Using \(LocalRunner.displayName) offline for this conversation. /auto to switch back."
-                : "Switched to local, but the offline model isn't installed yet."
-        case "claude":
-            sessionBackend = "claude"
-            answer = "Using Claude for this conversation, even offline."
-        case "hide":
-            let v = onOff(Settings.hideFromCapture) ?? !Settings.hideFromCapture
-            Settings.hideFromCapture = v
-            onSettingsChanged?()
-            answer = v ? "Hidden from screenshots and screen sharing." : "Visible in screenshots and screen sharing."
-        case "top":
-            let v = onOff(Settings.aboveEverything) ?? !Settings.aboveEverything
-            Settings.aboveEverything = v
-            onSettingsChanged?()
-            answer = v ? "Staying above everything (screen-saver level)." : "Floating above normal windows only."
-        case "login":
-            answer = LoginItem.set(onOff(LoginItem.isOn) ?? !LoginItem.isOn)
-        case "status":
-            let backend: String = switch self.backend {
-            case "local": "\(LocalRunner.displayName) (offline) always"
-            case "claude": "Claude always"
-            default: "Claude, \(LocalRunner.displayName) when offline"
-            }
-            answer = [
-                "Answers: \(backend)",
-                "Claude model: \(model.capitalized)" + (sessionModel != nil ? " (this conversation)" : ""),
-                "Offline model: \(LocalRunner.isInstalled ? "installed" : "not installed")",
-                "Internet: \(isOnline ? "connected" : "offline")",
-                "Hidden from screen sharing: \(Settings.hideFromCapture ? "on" : "off")",
-                "Above everything: \(Settings.aboveEverything ? "on" : "off")",
-                "Start at login: \(LoginItem.isOn ? "on" : "off")",
-                "Read highlighted text: \(Selection.isAllowed ? "allowed" : "needs Accessibility permission")",
-            ].joined(separator: "\n")
-        case "quit", "exit":
-            NSApp.terminate(nil)
-        default:
-            answer = "Unknown command /\(name). Type /help."
-        }
-    }
 }

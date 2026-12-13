@@ -138,7 +138,28 @@ final class LocalRunner {
         return (resp as? HTTPURLResponse)?.statusCode == 200
     }
 
+    /// One model load at a time: a warm-up and a question arriving together share it.
+    private let startLock = NSLock()
+    private var starting: Task<Void, Error>?
+
     private func ensureServer() async throws {
+        if await healthy() { return }
+        startLock.lock()
+        let job: Task<Void, Error>
+        if let existing = starting {
+            job = existing
+        } else {
+            job = Task { [weak self] in
+                defer { self?.startLock.withLock { self?.starting = nil } }
+                try await self?.startServer()
+            }
+            starting = job
+        }
+        startLock.unlock()
+        try await job.value
+    }
+
+    private func startServer() async throws {
         if await healthy() { return }
 
         if server?.isRunning != true {

@@ -2,20 +2,27 @@ import AppKit
 import ServiceManagement
 import UniformTypeIdentifiers
 
-/// Start Pill when you log in. Uses macOS's login-item service; if that's refused (e.g. needs
-/// approval in System Settings), falls back to a per-user LaunchAgent, which needs no approval.
+
+// Talking to macOS: login items, the clipboard, highlighted text in other apps.
+
 enum LoginItem {
     private static var agentURL: URL {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/LaunchAgents/local.pill.ask.plist")
     }
 
+    /// Asked once, then remembered (it's checked while drawing the command list).
     static var isOn: Bool {
-        SMAppService.mainApp.status == .enabled || FileManager.default.fileExists(atPath: agentURL.path)
+        if let cached { return cached }
+        let v = SMAppService.mainApp.status == .enabled || FileManager.default.fileExists(atPath: agentURL.path)
+        cached = v
+        return v
     }
+    private static var cached: Bool?
 
     /// Returns a short message for the pill.
     static func set(_ on: Bool) -> String {
+        defer { cached = nil }
         if !on {
             try? SMAppService.mainApp.unregister()
             try? FileManager.default.removeItem(at: agentURL)
@@ -77,63 +84,7 @@ enum Clipboard {
 }
 
 /// Answers split into prose and ``` fenced code blocks.
-enum AnswerParts {
-    enum Part: Hashable { case text(String), code(String) }
 
-    private static var cacheKey = ""
-    private static var cacheValue: [Part] = []
-
-    static func split(_ s: String) -> [Part] {
-        if s == cacheKey { return cacheValue }
-        var parts: [Part] = []
-        var buf: [Substring] = []
-        var inCode = false
-        func flush() {
-            let joined = buf.joined(separator: "\n")
-            if inCode {
-                if !joined.isEmpty { parts.append(.code(joined)) }
-            } else {
-                let t = joined.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !t.isEmpty { parts.append(.text(t)) }
-            }
-            buf.removeAll()
-        }
-        for line in s.split(separator: "\n", omittingEmptySubsequences: false) {
-            if line.trimmingCharacters(in: .whitespaces).hasPrefix("```") {
-                flush()
-                inCode.toggle()
-            } else {
-                buf.append(line)
-            }
-        }
-        flush()   // an unclosed block while streaming still shows as code
-        cacheKey = s
-        cacheValue = parts
-        return parts
-    }
-
-    static func code(in s: String) -> [String] {
-        split(s).compactMap { if case .code(let c) = $0 { c } else { nil } }
-    }
-}
-
-/// The last conversation, kept across restarts for /last.
-enum LastChat {
-    private static let key = "lastChat"
-
-    static func save(_ turns: [AppState.Turn]) {
-        guard !turns.isEmpty else { return }
-        let pairs = turns.suffix(10).map { [$0.user, $0.assistant] }
-        UserDefaults.standard.set(pairs, forKey: key)
-    }
-
-    static func load() -> [AppState.Turn] {
-        let pairs = UserDefaults.standard.array(forKey: key) as? [[String]] ?? []
-        return pairs.compactMap { $0.count == 2 ? AppState.Turn(user: $0[0], assistant: $0[1]) : nil }
-    }
-}
-
-/// Highlighted text in the app you were using when the pill opened (needs Accessibility).
 enum Selection {
     static var isAllowed: Bool { AXIsProcessTrusted() }
 
