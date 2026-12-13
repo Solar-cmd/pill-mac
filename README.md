@@ -34,25 +34,29 @@ Pill has no Dock or menu bar icon. Type `/quit` in the pill to quit it.
 | **Enter** | Send |
 | **Shift+Enter** | New line |
 | **Esc** | Close (ends the conversation) |
+| **Double-tap Shift** (pill open, you clicked elsewhere) | Put typing back in the pill |
 | **⌘C** (nothing selected) | Copy the answer |
-| **↑ / ↓**, **Tab** | Pick and complete a slash command |
+| **↑ / ↓**, **Tab** | Pick a slash command |
 | **↑ / ↓**, **Page Up / Down** | Scroll a long answer |
 
 ### Slash commands
 
 | Command | What it does |
 | --- | --- |
-| `/screen [question]` | Ask Claude about what's on your screen |
-| `/long [question]` | A detailed answer (2-4 paragraphs); alone, applies to your next message |
-| `/model haiku\|sonnet\|opus` | Choose the Claude model (default Sonnet) |
-| `/auto` | Claude normally, local model when offline (default) |
-| `/local` | Always use the local model |
+| `/screen` | Ask about what's on your screen (type your question after it) |
+| `/long` | A detailed answer, 2–4 paragraphs (type your question after it) |
+| `/haiku`, `/sonnet`, `/opus` | Choose the Claude model (default Sonnet) |
+| `/auto` | Claude normally, the offline model when there's no internet (default) |
+| `/local` | Always use the offline model |
 | `/claude` | Always use Claude |
+| `/hide` | Toggle hiding from screenshots and screen sharing |
+| `/top` | Toggle staying above everything vs. just above normal windows |
 | `/new` | Start a new conversation |
-| `/hide on\|off` | Hide from screenshots and screen sharing |
-| `/top on\|off` | Stay above everything, or just above normal windows |
 | `/status` | Show current settings |
+| `/help` | List commands |
 | `/quit` | Quit Pill |
+
+Every command is one word. **Tab** (or Enter) on a highlighted command turns it into a tag in front of your message, like `[/screen] what app is this`; typing `/screen ` with a space does the same. **Backspace** at the start of the line removes the tag.
 
 ### Screen Recording permission (for `/screen`)
 

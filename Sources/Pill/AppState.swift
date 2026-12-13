@@ -29,7 +29,7 @@ struct SlashCommand {
     let name: String
     let args: String
     let help: String
-    var usage: String { args.isEmpty ? "/\(name)" : "/\(name) \(args)" }
+    var usage: String { "/\(name)" }
 }
 
 final class AppState: ObservableObject {
@@ -39,6 +39,9 @@ final class AppState: ObservableObject {
     @Published var isLoading = false
     @Published var isShown = false           // drives the open/close animation
     @Published var hintIndex = 0             // highlighted slash command
+    @Published var hintStart = 0             // first row shown when the list scrolls
+    @Published var chip: String?             // command turned into a tag in front of the message
+    static let visibleHints = 6
     @Published var flipX = false             // pill sits left of the cursor (near right edge)
     @Published var flipY = false             // pill sits above the cursor (near bottom edge)
     @Published var footnote: String?          // e.g. "Qwen3 1.7B · offline"
@@ -66,19 +69,27 @@ final class AppState: ObservableObject {
     let local = LocalRunner()
     private let pathMonitor = NWPathMonitor()
 
-    static let commands: [SlashCommand] = [
-        .init(name: "screen", args: "question", help: "ask Claude about your screen"),
-        .init(name: "long", args: "question", help: "a detailed answer"),
-        .init(name: "model", args: "haiku|sonnet|opus", help: "Claude model"),
-        .init(name: "auto", args: "", help: "Claude, local model when offline"),
-        .init(name: "local", args: "", help: "always use the offline model"),
-        .init(name: "claude", args: "", help: "always use Claude"),
-        .init(name: "hide", args: "on|off", help: "hide from screen sharing"),
-        .init(name: "top", args: "on|off", help: "stay above everything"),
-        .init(name: "new", args: "", help: "start a new conversation"),
-        .init(name: "status", args: "", help: "current settings"),
-        .init(name: "quit", args: "", help: "quit Pill"),
-    ]
+    /// Every command is one word. /screen and /long take your message after them.
+    static var commands: [SlashCommand] {
+        func mark(_ on: Bool) -> String { on ? " · on" : " · off" }
+        func current(_ m: String) -> String { Settings.model == m && Settings.backend != "local" ? " · current" : "" }
+        return [
+            .init(name: "screen", args: "question", help: "ask about your screen"),
+            .init(name: "long", args: "question", help: "a detailed answer"),
+            .init(name: "haiku", args: "", help: "fastest Claude" + current("haiku")),
+            .init(name: "sonnet", args: "", help: "balanced Claude" + current("sonnet")),
+            .init(name: "opus", args: "", help: "smartest Claude" + current("opus")),
+            .init(name: "auto", args: "", help: "Claude, offline model as backup"),
+            .init(name: "local", args: "", help: "always use the offline model"),
+            .init(name: "claude", args: "", help: "always use Claude"),
+            .init(name: "hide", args: "", help: "hide from screen sharing" + mark(Settings.hideFromCapture)),
+            .init(name: "top", args: "", help: "stay above everything" + mark(Settings.aboveEverything)),
+            .init(name: "new", args: "", help: "start a new conversation"),
+            .init(name: "status", args: "", help: "current settings"),
+            .init(name: "help", args: "", help: "list commands"),
+            .init(name: "quit", args: "", help: "quit Pill"),
+        ]
+    }
 
     init() {
         pathMonitor.pathUpdateHandler = { [weak self] path in
@@ -102,7 +113,7 @@ final class AppState: ObservableObject {
 
     /// Matching commands while the user is typing a slash command.
     var commandHints: [SlashCommand] {
-        guard !showingAnsweredMessage, !isLoading, input.hasPrefix("/"), !input.contains("\n") else { return [] }
+        guard chip == nil, !showingAnsweredMessage, !isLoading, input.hasPrefix("/"), !input.contains("\n") else { return [] }
         let typed = input.dropFirst().split(separator: " ", maxSplits: 1).first.map(String.init) ?? ""
         return Self.commands.filter { typed.isEmpty || $0.name.hasPrefix(typed.lowercased()) }
     }
@@ -113,29 +124,54 @@ final class AppState: ObservableObject {
         return hints[min(max(hintIndex, 0), hints.count - 1)]
     }
 
+    /// The rows on screen: at most `visibleHints`, scrolled so the highlighted one shows.
+    var shownHints: ArraySlice<SlashCommand> {
+        let hints = commandHints
+        let start = min(hintStart, max(0, hints.count - Self.visibleHints))
+        return hints[start..<min(hints.count, start + Self.visibleHints)]
+    }
+
     /// ↑ / ↓ through the hints (wraps). Returns false when no hints are showing.
     func moveHint(_ delta: Int) -> Bool {
         let n = commandHints.count
         guard n > 0 else { return false }
         hintIndex = ((min(hintIndex, n - 1) + delta) % n + n) % n
+        if hintIndex < hintStart { hintStart = hintIndex }
+        if hintIndex >= hintStart + Self.visibleHints { hintStart = hintIndex - Self.visibleHints + 1 }
         return true
     }
 
-    /// Tab: replace what's typed with the highlighted command.
+    /// Tab: turn the highlighted command into a tag; anything typed after it stays as the message.
     func completeHint() -> Bool {
         guard let c = selectedHint else { return false }
-        input = "/\(c.name)" + (c.args.isEmpty ? "" : " ")
-        hintIndex = 0
+        let rest = input.split(separator: " ", maxSplits: 1).dropFirst().first.map(String.init) ?? ""
+        setChip(c.name, message: rest)
         return true
     }
 
-    /// Enter while hints are showing: run complete commands, otherwise complete the highlighted one
-    /// (and run it straight away if it takes no argument).
+    private func setChip(_ name: String, message: String) {
+        chip = name
+        input = message
+        hintIndex = 0
+        hintStart = 0
+    }
+
+    /// Backspace at the start of the line removes the tag.
+    func removeChip() -> Bool {
+        guard chip != nil else { return false }
+        chip = nil
+        return true
+    }
+
+    /// Enter while the list is showing: commands with no message run straight away,
+    /// /screen and /long become a tag so you can type your message.
     func submitOrComplete() {
+        guard chip == nil, let c = selectedHint else { submit(); return }
         let typed = input.trimmingCharacters(in: .whitespaces)
-        let isFullCommand = Self.commands.contains { typed == "/\($0.name)" || typed.hasPrefix("/\($0.name) ") }
-        guard !isFullCommand, let c = selectedHint else { submit(); return }
-        if c.args.isEmpty || c.name == "screen" {
+        if Self.commands.contains(where: { typed == "/\($0.name)" }) && c.args.isEmpty {
+            submit(); return
+        }
+        if c.args.isEmpty {
             input = "/\(c.name)"
             submit()
         } else {
@@ -157,6 +193,9 @@ final class AppState: ObservableObject {
         nextDetailed = false
         answerScrollY = 0
         answerMaxScroll = 0
+        chip = nil
+        hintIndex = 0
+        hintStart = 0
     }
 
     /// Scrolls a tall answer. Returns false when there's nothing to scroll.
@@ -176,8 +215,21 @@ final class AppState: ObservableObject {
 
     /// Typing a reply leaves the previous answer on screen (dimmed) until it's sent.
     func inputEdited(_ s: String) {
+        // Typing a reply over the answered message drops the old message's tag.
+        if chip != nil, hasAnswer, !isCommandOutput, lastSubmitted != nil, input == lastSubmitted, s != lastSubmitted {
+            chip = nil
+        }
+        // "/screen " (a whole command then a space) turns into a tag as you type.
+        if chip == nil, s.hasPrefix("/"), let sp = s.firstIndex(of: " ") {
+            let name = s[s.index(after: s.startIndex)..<sp].lowercased()
+            if Self.commands.contains(where: { $0.name == name }) {
+                setChip(name, message: String(s[s.index(after: sp)...]))
+                return
+            }
+        }
         input = s
         hintIndex = 0
+        hintStart = 0
         if isCommandOutput, !s.isEmpty { clearCommandOutput() }
     }
 
@@ -234,7 +286,12 @@ final class AppState: ObservableObject {
     }
 
     func submit(forceLocal: Bool = false) {
-        var q = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        var q = text
+        if let chip {
+            if chip == "long" && text.isEmpty { return }   // waiting for the question
+            q = text.isEmpty ? "/\(chip)" : "/\(chip) \(text)"
+        }
         guard !q.isEmpty, !showingAnsweredMessage else { return }   // Enter on the old message does nothing
         cancel()
         isCommandOutput = false
@@ -259,6 +316,7 @@ final class AppState: ObservableObject {
         if q.hasPrefix("/") {
             runCommand(q)
             // Back to an empty pill, ready for the next message.
+            chip = nil
             input = ""
             lastSubmitted = nil
             isCommandOutput = true
@@ -394,9 +452,11 @@ final class AppState: ObservableObject {
             answer = "Started a new conversation."
         case "help", "":
             answer = Self.commands.map { "\($0.usage) — \($0.help)" }.joined(separator: "\n")
-        case "model":
-            guard let m = arg, ["haiku", "sonnet", "opus"].contains(m) else {
-                answer = "Use /model haiku, /model sonnet or /model opus. Now: \(Settings.model.capitalized)."
+                + "\n\nTab or Enter picks a command; /screen and /long take your message after them."
+        case "haiku", "sonnet", "opus", "model":
+            let m = name == "model" ? (arg ?? "") : name
+            guard ["haiku", "sonnet", "opus"].contains(m) else {
+                answer = "Use /haiku, /sonnet or /opus. Now: \(Settings.model.capitalized)."
                 return
             }
             Settings.model = m
@@ -414,12 +474,12 @@ final class AppState: ObservableObject {
             Settings.backend = "claude"
             answer = "Using Claude for every question, even offline."
         case "hide":
-            guard let v = onOff(Settings.hideFromCapture) else { answer = "Use /hide on or /hide off."; return }
+            let v = onOff(Settings.hideFromCapture) ?? !Settings.hideFromCapture
             Settings.hideFromCapture = v
             onSettingsChanged?()
             answer = v ? "Hidden from screenshots and screen sharing." : "Visible in screenshots and screen sharing."
         case "top":
-            guard let v = onOff(Settings.aboveEverything) else { answer = "Use /top on or /top off."; return }
+            let v = onOff(Settings.aboveEverything) ?? !Settings.aboveEverything
             Settings.aboveEverything = v
             onSettingsChanged?()
             answer = v ? "Staying above everything (screen-saver level)." : "Floating above normal windows only."

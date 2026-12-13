@@ -6,6 +6,13 @@ enum Metrics {
     static let answerFont = NSFont.systemFont(ofSize: 15)
     static let answerLineSpacing: CGFloat = 3
     static let hintFont = NSFont.systemFont(ofSize: 13)
+    static let chipFont = NSFont.systemFont(ofSize: 14, weight: .medium)
+    static let chipGap: CGFloat = 7
+    /// Space the tag takes in front of the text, including the gap.
+    static func chipWidth(_ name: String?) -> CGFloat {
+        guard let name else { return 0 }
+        return width("/" + name, font: chipFont) + 16 + chipGap
+    }
 
     static let hPad: CGFloat = 22
     static let vPad: CGFloat = 16
@@ -90,16 +97,17 @@ struct PillView: View {
     }
 
     private var hintLines: [String] { state.commandHints.map { "\($0.usage)   \($0.help)" } }
+    private var chipW: CGFloat { Metrics.chipWidth(state.chip) }
 
     private var innerWidth: CGFloat {
-        let iw = Metrics.width(state.input, font: Metrics.inputFont) + 12   // room for the caret
+        let iw = chipW + Metrics.width(state.input, font: Metrics.inputFont) + 12   // room for the caret
         let aw = answerText.isEmpty ? 0 : Metrics.width(answerText, font: Metrics.answerFont) + 4
         let hw = hintLines.map { Metrics.width($0, font: Metrics.hintFont) + 8 }.max() ?? 0
         return min(max(iw, aw, hw, Metrics.minInner), Metrics.maxInner)
     }
 
     private func layoutKey(_ w: CGFloat, _ inputH: CGFloat) -> String {
-        "\(w)|\(inputH)|\(answerText.count)|\(state.isLoading)|\(state.commandHints.map(\.name))|\(state.footnote ?? "")|\(state.isComposingReply)"
+        "\(w)|\(inputH)|\(state.chip ?? "")|\(state.hintStart)|\(answerText.count)|\(state.isLoading)|\(state.commandHints.map(\.name))|\(state.footnote ?? "")|\(state.isComposingReply)"
     }
 
     private var cornerAnchor: UnitPoint {
@@ -113,16 +121,23 @@ struct PillView: View {
 
     var body: some View {
         let w = innerWidth
-        let inputH = min(Metrics.height(state.input, font: Metrics.inputFont, width: w), Metrics.maxInputHeight)
+        let inputH = min(Metrics.height(state.input, font: Metrics.inputFont, width: w - chipW), Metrics.maxInputHeight)
 
         VStack(alignment: .leading, spacing: 10) {
-            PillTextField(state: state)
-                .frame(width: w, height: inputH)
+            HStack(alignment: .top, spacing: 0) {
+                if let chip = state.chip {
+                    CommandChip(name: chip)
+                        .padding(.trailing, Metrics.chipGap)
+                        .transition(.scale(scale: 0.8, anchor: .leading).combined(with: .opacity))
+                }
+                PillTextField(state: state)
+                    .frame(width: w - chipW, height: inputH)
+            }
 
             if !hintLines.isEmpty {
                 let selected = state.selectedHint?.name
                 VStack(alignment: .leading, spacing: 1) {
-                    ForEach(state.commandHints, id: \.name) { c in
+                    ForEach(state.shownHints, id: \.name) { c in
                         let isSel = c.name == selected
                         HStack(spacing: 10) {
                             Text(c.usage).foregroundStyle(Color.white.opacity(isSel ? 1 : 0.75))
@@ -143,6 +158,13 @@ struct PillView: View {
                     }
                 }
                 .animation(.spring(response: 0.26, dampingFraction: 0.86), value: selected)
+                .overlay(alignment: .bottomTrailing) {
+                    let more = state.commandHints.count - state.shownHints.endIndex
+                    if more > 0 {
+                        Text("+\(more)").font(.system(size: 11)).foregroundStyle(Color.white.opacity(0.35))
+                            .padding(.trailing, 8).padding(.bottom, 4)
+                    }
+                }
                 .frame(width: w + 16, alignment: .leading)
                 .padding(.horizontal, -8)
                 .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .topLeading)))
@@ -223,6 +245,22 @@ struct PillView: View {
             .contentTransition(.identity)      // streamed words appear without crossfading
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+// MARK: - Command tag
+
+struct CommandChip: View {
+    let name: String
+    var body: some View {
+        Text("/" + name)
+            .font(.system(size: 14, weight: .medium))
+            .foregroundStyle(Color(red: 1.0, green: 0.84, blue: 0.70))
+            .padding(.horizontal, 8)
+            .frame(height: 22)
+            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.white.opacity(0.13)))
+            .fixedSize()
+            .offset(y: -0.5)
     }
 }
 
@@ -404,6 +442,9 @@ struct PillTextField: NSViewRepresentable {
             }
             if sel == #selector(NSResponder.pageDown(_:)) || sel == #selector(NSResponder.scrollPageDown(_:)) {
                 return state.scrollAnswer(by: 220)
+            }
+            if sel == #selector(NSResponder.deleteBackward(_:)), tv.selectedRange() == NSRange(location: 0, length: 0) {
+                return state.removeChip()
             }
             if sel == #selector(NSResponder.insertTab(_:)) {
                 _ = state.completeHint()

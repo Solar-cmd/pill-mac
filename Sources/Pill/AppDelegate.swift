@@ -17,12 +17,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var settledFrames = 0
     private var mouseMonitor: Any?
     private var termSource: DispatchSourceSignal?
+    /// Whether your typing goes to the pill. Tracked here because a non-activating panel can
+    /// still report itself as key after you click into another app.
+    private var pillHasKeys = false
     private var followCursor = true
     private let cursorGap = CGSize(width: 18, height: 16)   // pill corner offset from the pointer
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         installEditMenu()
         LocalRunner.killStrayServers()   // left over from a force-quit
+        // Clicking into another app takes the keyboard away from the pill.
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            if app?.processIdentifier != ProcessInfo.processInfo.processIdentifier { self?.pillHasKeys = false }
+        }
         // `kill` / `pkill` from Terminal: clean up child processes before exiting.
         signal(SIGTERM, SIG_IGN)
         let src = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
@@ -98,7 +108,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func toggle() {
         if panel.isVisible && state.isShown {
-            if panel.isKeyWindow { hide() } else { focus() }   // visible but you clicked away: take keys back
+            // Open and typing → close. Open but you clicked away → take the keyboard back.
+            if pillHasKeys && panel.isKeyWindow { hide() } else { focus() }
         } else {
             present()
         }
@@ -117,6 +128,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if takeFocus {
             panel.makeKeyAndOrderFront(nil)
             panel.makeFirstResponder(state.textView)
+            pillHasKeys = true
         } else {
             panel.orderFrontRegardless()   // self-test: never take the user's keyboard
         }
@@ -131,9 +143,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func focus() {
         panel.makeKeyAndOrderFront(nil)
         panel.makeFirstResponder(state.textView)
+        pillHasKeys = true
     }
 
     private func hide() {
+        pillHasKeys = false
         state.cancel()
         state.idle()
         withAnimation(.easeIn(duration: 0.14)) { state.isShown = false }
@@ -183,7 +197,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let flipX = state.flipX ? !roomyRight : !fitsRight
         let fitsBelow = mouse.y - gap.height - h >= vf.minY + 8
         let roomyBelow = mouse.y - gap.height - h >= vf.minY + 60
-        let flipY = state.flipY ? !roomyBelow : !fitsBelow
+        // While the command list is open, don't jump above/below the cursor; the clamp below
+        // just slides the pill up if the list would run off the bottom.
+        let flipY = !state.commandHints.isEmpty ? state.flipY : (state.flipY ? !roomyBelow : !fitsBelow)
         if flipX != state.flipX { state.flipX = flipX }
         if flipY != state.flipY { state.flipY = flipY }
 
@@ -229,6 +245,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         followCursor = false
         panel.allowsKey = false
         present(focus: false)
+        if args.contains("--commands") {
+            after(0.4) {
+                self.state.inputEdited("/")
+                self.after(0.5) {
+                    self.snapshot("c1-list", dir)
+                    print("SELFTEST shown=\(self.state.shownHints.map(\.name)) total=\(self.state.commandHints.count)")
+                    for _ in 0..<8 { _ = self.state.moveHint(1) }
+                    self.after(0.5) {
+                        self.snapshot("c2-scrolled", dir)
+                        print("SELFTEST selected=\(self.state.selectedHint?.name ?? "-") shown=\(self.state.shownHints.map(\.name))")
+                        self.state.inputEdited("/scr")
+                        _ = self.state.completeHint()
+                        self.state.inputEdited("what app is this")
+                        self.after(0.5) {
+                            self.snapshot("c3-chip", dir)
+                            print("SELFTEST chip=\(self.state.chip ?? "-") input=\(self.state.input)")
+                            self.state.reset()
+                            self.state.inputEdited("/long why")
+                            print("SELFTEST typed-chip=\(self.state.chip ?? "-") input=\(self.state.input)")
+                            _ = self.state.removeChip()
+                            print("SELFTEST after-backspace chip=\(self.state.chip ?? "-")")
+                            self.state.input = ""
+                            self.state.inputEdited("/hide ")
+                            self.state.submit()
+                            print("SELFTEST hide-toggle=\(Settings.hideFromCapture) msg=\(self.state.answer)")
+                            self.state.inputEdited("/hide ")
+                            self.state.submit()
+                            print("SELFTEST hide-toggle=\(Settings.hideFromCapture)")
+                            exit(0)
+                        }
+                    }
+                }
+            }
+            return
+        }
         after(0.4) {
             self.snapshot("1-empty", dir)
             self.state.textView?.string = question
