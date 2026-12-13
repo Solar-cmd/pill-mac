@@ -9,6 +9,7 @@ A second, Claude-driven cursor that can **point** at things (`/point`), **operat
 | First build run | **Phase 0 + Phase 1**, then stop for review. Nothing can click or type outside Pill's test window and TextEdit by the end of it. |
 | Where the agent may act in tests | **Pill's private test window and new, unsaved TextEdit documents.** No other app, ever, in scripted runs. |
 | `/go` (hands-free) | **Ships in 2.0, off by default**: a setting must be turned on before `/go` works. `/point` and `/do` work out of the box. |
+| Clicks Accessibility can't do | **Allowed, always with approval** (decided after Phase 0): Pill asks "this will move your pointer", clicks at the system level, then puts the pointer back. Never silent, in `/do` or `/go`, and no always-allow rule can skip it. |
 | Where the work lives | **`v2` branch**, one commit per phase, pushed. `main` and the 1.7.1 release stay untouched until 2.0 is done. |
 
 ## Corrections to the prompt (repo as it is)
