@@ -16,11 +16,11 @@ enum AgentMode: String {
         case .point:
             """
             Mode: point. You can look and point, but you can't click, type or change anything. \
-            Answer the user's question about what's on their screen: observe, then highlight the \
-            element that answers it (that also moves your cursor there; use a short label), then call \
-            finish with the answer the user will read: one short sentence, under 20 words, no \
-            need to say you highlighted it. If nothing on screen answers it, \
-            say so in finish instead of guessing.
+            Answer the user's question about what's on their screen in three calls: observe once, \
+            highlight the element that answers it once (that also moves your cursor there; label of \
+            one to three words), then finish with the answer the user will read: one short sentence, \
+            under 20 words, no need to say you highlighted it. Don't call move before highlight. If \
+            nothing on screen answers it, skip highlight and say so in finish instead of guessing.
             """
         }
     }
@@ -35,7 +35,6 @@ final class AgentController {
     let input = RealInputMonitor()
     private var session: AgentSession?
     private var runner: AgentRunner?
-    private var summary: (text: String, success: Bool)?
     private(set) var isRunning = false
 
     /// The app the task is about. Read once when the task starts, so switching apps
@@ -53,7 +52,6 @@ final class AgentController {
             return true
         }
         isRunning = true
-        summary = nil
         input.onPanic = { [weak self] in
             MainActor.assumeIsolated { self?.panic() }
         }
@@ -66,7 +64,13 @@ final class AgentController {
             DispatchQueue.main.async { self?.describe(tool, args, result, app: target.app?.localizedName) }
         }
         session.router.onCheckpoint = { [weak self] note in self?.onStep?(note) }
-        session.router.onFinish = { [weak self] text, success in self?.summary = (text, success) }
+        // Done the moment Claude calls finish; no waiting for the CLI's closing message.
+        session.router.onFinish = { [weak self] text, success in
+            MainActor.assumeIsolated {
+                guard let self, self.session === session else { return }
+                self.finish(text, success: success)
+            }
+        }
         self.session = session
         onStep?("Looking…")
 
@@ -82,8 +86,7 @@ final class AgentController {
                 guard let self, self.session === session else { return }
                 switch event {
                 case .finished(let result, let isError, _, _):
-                    if let s = self.summary { self.finish(s.text, success: s.success) }
-                    else { self.finish(result.isEmpty ? "Claude stopped without an answer." : result, success: !isError) }
+                    self.finish(result.isEmpty ? "Claude stopped without an answer." : result, success: !isError)
                 case .failed(let why):
                     self.finish(why, success: false)
                 default:

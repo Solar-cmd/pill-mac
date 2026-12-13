@@ -18,9 +18,10 @@ enum CursorSpeed: String, CaseIterable {
 /// The path and timing of one cursor move: a minimum-jerk glide (smooth start and stop, like a
 /// hand) along a slight arc, ending with a 1–2 pt settle past the target. Pure, so it's tested.
 enum CursorMotion {
-    /// 350 ms for short hops up to 700 ms for long moves, then scaled by speed.
+    /// 220 ms for short hops up to 450 ms for long moves, then scaled by speed: quick enough to
+    /// feel instant, slow enough to follow.
     static func duration(distance: CGFloat, speed: CursorSpeed) -> TimeInterval {
-        (0.35 + 0.35 * Double(min(distance, 1200) / 1200)) * speed.factor
+        (0.22 + 0.23 * Double(min(distance, 1200) / 1200)) * speed.factor
     }
 
     /// Minimum-jerk progress: 0 → 1 with zero velocity and acceleration at both ends.

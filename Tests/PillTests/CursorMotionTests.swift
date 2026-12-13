@@ -3,9 +3,9 @@ import Testing
 @testable import Pill
 
 @Test func durationScalesWithDistanceAndSpeed() {
-    #expect(CursorMotion.duration(distance: 0, speed: .normal) == 0.35)
-    #expect(CursorMotion.duration(distance: 5000, speed: .normal) == 0.7)
-    #expect(CursorMotion.duration(distance: 600, speed: .normal) > 0.35)
+    #expect(CursorMotion.duration(distance: 0, speed: .normal) == 0.22)
+    #expect(abs(CursorMotion.duration(distance: 5000, speed: .normal) - 0.45) < 1e-9)
+    #expect(CursorMotion.duration(distance: 600, speed: .normal) > 0.22)
     #expect(CursorMotion.duration(distance: 600, speed: .slow) > CursorMotion.duration(distance: 600, speed: .normal))
     #expect(CursorMotion.duration(distance: 600, speed: .fast) < CursorMotion.duration(distance: 600, speed: .normal))
     #expect(CursorMotion.duration(distance: 600, speed: .instant) == 0)

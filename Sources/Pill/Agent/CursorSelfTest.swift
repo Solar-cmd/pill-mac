@@ -42,6 +42,18 @@ extension AppDelegate {
             return Self.orange(in: img.cgImage(forProposedRect: nil, context: nil, hints: nil),
                                region: ringArea.offsetBy(dx: -sf.minX, dy: -sf.minY), scale: 1)
         } ?? -1
+        // A close-up of the ring and cursor, for looking at the design.
+        if let i = CommandLine.arguments.firstIndex(of: "--agenttest"), i + 1 < CommandLine.arguments.count,
+           let img = cursor.snapshot(screen: screen, scale: 3)?.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+            let sf = space.topLeft(fromAppKit: space.screens[screen])
+            let crop = f.insetBy(dx: -40, dy: -50).offsetBy(dx: -sf.minX, dy: -sf.minY)
+                .applying(CGAffineTransform(scaleX: 3, y: 3))
+            if let part = img.cropping(to: crop) {
+                let rep = NSBitmapImageRep(cgImage: part)
+                try? rep.representation(using: .png, properties: [:])?
+                    .write(to: URL(fileURLWithPath: CommandLine.arguments[i + 1]).appendingPathComponent("cursor.png"))
+            }
+        }
         try? await Task.sleep(for: .milliseconds(250))
         cursor.includeInCapture = true
         let shared = await Self.captureOrange(ringArea, excludePill: false)

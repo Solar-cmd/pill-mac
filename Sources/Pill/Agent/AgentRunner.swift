@@ -12,6 +12,12 @@ final class AgentRunner {
     check the result the tool returns. Never repeat an action that failed or changed nothing; \
     observe again or try another way. If a tool is denied, don't try to get around it. When done \
     (or stuck), call finish with what you actually verified. Keep any text you write to one short line.
+
+    Be fast: the user is watching, and controlling a UI should feel instant. Use the fewest tool \
+    calls that get it right. Don't write text between tool calls; just call the next tool. Don't \
+    observe again unless something changed or an element ID failed. Don't attach an image unless \
+    the element list can't answer. Don't wait unless something is visibly loading. Call finish \
+    as soon as the last step is done.
     """
 
     /// Something the CLI reported, in the order it happened.
