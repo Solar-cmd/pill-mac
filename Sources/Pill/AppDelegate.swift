@@ -195,6 +195,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     .filter { _ in !self.state.isLoading && self.state.hasAnswer }.first().sink { _ in
                     self.after(0.7) {
                         self.snapshot("4-answer", dir)
+                        if args.contains("--scroll") {
+                            print("SELFTEST maxScroll=\(Int(self.state.answerMaxScroll)) scrolled=\(self.state.scrollAnswer(by: 220))")
+                            self.after(0.6) {
+                                self.snapshot("4b-scrolled", dir)
+                                print("SELFTEST footnote=\(self.state.footnote ?? "-") words=\(self.state.answer.split(separator: " ").count)")
+                                exit(0)
+                            }
+                            return
+                        }
                         if let i = args.firstIndex(of: "--then"), i + 1 < args.count {
                             print("SELFTEST first=\(self.state.answer)")
                             let follow = args[i + 1]

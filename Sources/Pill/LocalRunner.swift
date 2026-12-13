@@ -44,6 +44,7 @@ final class LocalRunner {
     /// Callbacks arrive on the main queue; `onFinish` is called once (unless cancelled).
     func run(prompt: String,
              history: [(String, String)] = [],
+             detailed: Bool = false,
              onDelta: @escaping (String) -> Void,
              onFinish: @escaping (String?) -> Void) {
         cancel()
@@ -70,13 +71,15 @@ final class LocalRunner {
                 req.setValue("application/json", forHTTPHeaderField: "Content-Type")
                 req.timeoutInterval = 120
                 let body: [String: Any] = [
-                    "messages": [["role": "system", "content": Self.systemPrompt]]
+                    "messages": [["role": "system", "content": detailed
+                                    ? ClaudeRunner.detailedPrompt + " If you are not sure about a fact, say so briefly instead of guessing. /no_think"
+                                    : Self.systemPrompt]]
                         + history.flatMap { [["role": "user", "content": $0.0], ["role": "assistant", "content": $0.1]] }
                         + [["role": "user", "content": prompt]],
                     "stream": true,
                     "temperature": 0.7,
                     "top_p": 0.8,
-                    "max_tokens": 320,
+                    "max_tokens": detailed ? 800 : 320,
                     "chat_template_kwargs": ["enable_thinking": false],
                 ]
                 req.httpBody = try JSONSerialization.data(withJSONObject: body)

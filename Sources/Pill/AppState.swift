@@ -52,6 +52,11 @@ final class AppState: ObservableObject {
     @Published private(set) var lastSubmitted: String?
     /// The answer area is showing a command's result, not a reply from a model.
     @Published private(set) var isCommandOutput = false
+    /// `/long` with no question: the next message gets a detailed answer.
+    @Published private(set) var nextDetailed = false
+    /// Keyboard scrolling of answers taller than the pill (clicks pass through the pill).
+    @Published var answerScrollY: CGFloat = 0
+    var answerMaxScroll: CGFloat = 0
 
     weak var textView: NSTextView?
     var onEscape: (() -> Void)?
@@ -63,6 +68,7 @@ final class AppState: ObservableObject {
 
     static let commands: [SlashCommand] = [
         .init(name: "screen", args: "question", help: "ask Claude about your screen"),
+        .init(name: "long", args: "question", help: "a detailed answer"),
         .init(name: "model", args: "haiku|sonnet|opus", help: "Claude model"),
         .init(name: "auto", args: "", help: "Claude, local model when offline"),
         .init(name: "local", args: "", help: "always use the offline model"),
@@ -142,6 +148,16 @@ final class AppState: ObservableObject {
         pendingQuestion = nil
         lastSubmitted = nil
         isCommandOutput = false
+        nextDetailed = false
+        answerScrollY = 0
+        answerMaxScroll = 0
+    }
+
+    /// Scrolls a tall answer. Returns false when there's nothing to scroll.
+    func scrollAnswer(by delta: CGFloat) -> Bool {
+        guard answerMaxScroll > 1, !isComposingReply else { return false }
+        answerScrollY = min(max(answerScrollY + delta, 0), answerMaxScroll)
+        return true
     }
 
     func cancel() {
@@ -173,7 +189,7 @@ final class AppState: ObservableObject {
     }
 
     func submit(forceLocal: Bool = false) {
-        let q = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        var q = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty, !showingAnsweredMessage else { return }   // Enter on the old message does nothing
         cancel()
         isCommandOutput = false
@@ -181,6 +197,14 @@ final class AppState: ObservableObject {
         answer = ""
         error = nil
         footnote = nil
+        answerScrollY = 0
+        answerMaxScroll = 0
+
+        var detailed = false
+        if q.hasPrefix("/long ") {
+            q = q.dropFirst("/long ".count).trimmingCharacters(in: .whitespaces)
+            detailed = true
+        }
 
         if q == "/screen" || q.hasPrefix("/screen ") {
             let rest = q.dropFirst("/screen".count).trimmingCharacters(in: .whitespaces)
@@ -204,21 +228,25 @@ final class AppState: ObservableObject {
             return
         }
         pendingQuestion = q
+        if nextDetailed { detailed = true; nextDetailed = false }
 
         let backend = Settings.backend
         let useLocal = forceLocal || backend == "local" || (backend == "auto" && !isOnline)
 
         isLoading = true
         if useLocal {
-            footnote = "\(LocalRunner.displayName) · offline"
+            footnote = "\(LocalRunner.displayName) · offline" + (detailed ? " · detailed" : "")
             local.run(
                 prompt: q,
                 history: history.suffix(10).map { ($0.user, $0.assistant) },
+                detailed: detailed,
                 onDelta: { [weak self] t in self?.answer += t },
                 onFinish: { [weak self] err in self?.finish(err) })
         } else {
+            if detailed { footnote = "Detailed" }
             claude.run(
                 prompt: withHistory(q),
+                detailed: detailed,
                 model: Settings.model,
                 onDelta: { [weak self] t in self?.answer += t },
                 onResult: { [weak self] r in
@@ -308,6 +336,9 @@ final class AppState: ObservableObject {
         }
 
         switch name {
+        case "long":
+            nextDetailed = true
+            answer = "Your next answer will be detailed."
         case "new", "clear":
             history = []
             answer = "Started a new conversation."

@@ -10,6 +10,13 @@ final class ClaudeRunner {
     If code is essential, include at most one short snippet inline in backticks.
     """
 
+    static let detailedPrompt = """
+    You answer questions inside a small popup on a Mac. The user asked for a detailed answer: \
+    explain thoroughly in 2-4 short plain-text paragraphs (up to about 250 words), leading with the \
+    direct answer. Never use bullet points, numbered lists, headings, bold, tables or other markdown. \
+    If code is essential, include at most one short snippet inline in backticks.
+    """
+
     private var process: Process?
     private var generation = 0
 
@@ -55,6 +62,7 @@ final class ClaudeRunner {
     /// Callbacks are delivered on the main queue. `onFinish(error)` is called exactly once.
     func run(prompt: String,
              image: Data? = nil,
+             detailed: Bool = false,
              model: String,
              onDelta: @escaping (String) -> Void,
              onResult: @escaping (String) -> Void,
@@ -72,7 +80,7 @@ final class ClaudeRunner {
         p.arguments = [
             "-p",
             "--model", model,
-            "--system-prompt", Self.systemPrompt,
+            "--system-prompt", detailed ? Self.detailedPrompt : Self.systemPrompt,
             "--tools", "",
             "--strict-mcp-config",
             "--no-session-persistence",

@@ -36,12 +36,14 @@ Pill has no Dock or menu bar icon. Type `/quit` in the pill to quit it.
 | **Esc** | Close (ends the conversation) |
 | **⌘C** (nothing selected) | Copy the answer |
 | **↑ / ↓**, **Tab** | Pick and complete a slash command |
+| **↑ / ↓**, **Page Up / Down** | Scroll a long answer |
 
 ### Slash commands
 
 | Command | What it does |
 | --- | --- |
 | `/screen [question]` | Ask Claude about what's on your screen |
+| `/long [question]` | A detailed answer (2-4 paragraphs); alone, applies to your next message |
 | `/model haiku\|sonnet\|opus` | Choose the Claude model (default Sonnet) |
 | `/auto` | Claude normally, local model when offline (default) |
 | `/local` | Always use the local model |

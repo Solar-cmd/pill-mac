@@ -58,6 +58,9 @@ enum Metrics {
 struct PillView: View {
     @ObservedObject var state: AppState
     @Namespace private var hintNS
+    @State private var answerScroll = ScrollPosition(edge: .top)
+    @State private var scrollY: CGFloat = 0
+    @State private var maxScroll: CGFloat = 0
     var onSize: (CGSize) -> Void
 
     private var answerText: String {
@@ -134,6 +137,14 @@ struct PillView: View {
                                         lineSpacing: Metrics.answerLineSpacing)
                 if ah > Metrics.maxAnswerHeight {
                     ScrollView(.vertical, showsIndicators: false) { answerLabel }
+                        .scrollPosition($answerScroll)
+                        .onScrollGeometryChange(for: CGFloat.self,
+                                                of: { max(0, $0.contentSize.height - $0.containerSize.height) }) { _, v in
+                            maxScroll = v
+                            state.answerMaxScroll = v
+                        }
+                        .onScrollGeometryChange(for: CGFloat.self, of: { $0.contentOffset.y }) { _, v in scrollY = v }
+                        .mask(scrollFade)
                         .frame(width: w, height: Metrics.maxAnswerHeight)
                         .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .topLeading)))
                 } else {
@@ -142,7 +153,9 @@ struct PillView: View {
                 }
             }
 
-            if let note = state.footnote, !answerText.isEmpty {
+            let canScroll = !answerText.isEmpty && maxScroll > 1 && state.answerMaxScroll > 1
+            let note = [state.footnote, canScroll ? "↑↓ to scroll" : nil].compactMap { $0 }.joined(separator: " · ")
+            if !note.isEmpty, !answerText.isEmpty {
                 Text(note)
                     .font(.system(size: 11))
                     .foregroundStyle(Color.white.opacity(0.4))
@@ -163,6 +176,20 @@ struct PillView: View {
         .animation(.spring(response: 0.42, dampingFraction: 0.86), value: layoutKey(w, inputH))
         .padding(Metrics.margin)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .onChange(of: state.answerScrollY) { _, y in
+            withAnimation(.smooth(duration: 0.22)) { answerScroll.scrollTo(y: y) }
+        }
+    }
+
+    /// Fades the top / bottom edge of a scrollable answer when there's more that way.
+    private var scrollFade: some View {
+        let moreAbove = scrollY > 1, moreBelow = scrollY < maxScroll - 1
+        return LinearGradient(stops: [
+            .init(color: moreAbove ? .clear : .black, location: 0),
+            .init(color: .black, location: 0.12),
+            .init(color: .black, location: 0.82),
+            .init(color: moreBelow ? .clear : .black, location: 1),
+        ], startPoint: .top, endPoint: .bottom)
     }
 
     private var answerLabel: some View {
@@ -343,8 +370,21 @@ struct PillTextField: NSViewRepresentable {
                 }
                 return true
             }
-            if sel == #selector(NSResponder.moveUp(_:)) { return state.moveHint(-1) }
-            if sel == #selector(NSResponder.moveDown(_:)) { return state.moveHint(1) }
+            // ↑/↓ pick a slash command; otherwise they scroll a tall answer (single-line input only,
+            // so multi-line typing keeps normal caret movement). Page Up/Down always scroll.
+            let singleLine = !tv.string.contains("\n")
+            if sel == #selector(NSResponder.moveUp(_:)) {
+                return state.moveHint(-1) || (singleLine && state.scrollAnswer(by: -60))
+            }
+            if sel == #selector(NSResponder.moveDown(_:)) {
+                return state.moveHint(1) || (singleLine && state.scrollAnswer(by: 60))
+            }
+            if sel == #selector(NSResponder.pageUp(_:)) || sel == #selector(NSResponder.scrollPageUp(_:)) {
+                return state.scrollAnswer(by: -220)
+            }
+            if sel == #selector(NSResponder.pageDown(_:)) || sel == #selector(NSResponder.scrollPageDown(_:)) {
+                return state.scrollAnswer(by: 220)
+            }
             if sel == #selector(NSResponder.insertTab(_:)) {
                 _ = state.completeHint()
                 return true                     // never insert a tab character
