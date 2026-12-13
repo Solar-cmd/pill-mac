@@ -251,7 +251,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.after(0.5) {
                     self.snapshot("c1-list", dir)
                     print("SELFTEST shown=\(self.state.shownHints.map(\.name)) total=\(self.state.commandHints.count)")
-                    for _ in 0..<8 { _ = self.state.moveHint(1) }
+                    for _ in 0..<(ProcessInfo.processInfo.environment["PILL_HINT_STEPS"].flatMap(Int.init) ?? 8) { _ = self.state.moveHint(1) }
                     self.after(0.5) {
                         self.snapshot("c2-scrolled", dir)
                         print("SELFTEST selected=\(self.state.selectedHint?.name ?? "-") shown=\(self.state.shownHints.map(\.name))")
@@ -285,6 +285,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                             print("SELFTEST enter convo-model=\(self.state.model) saved=\(Settings.model) msg=\(self.state.answer)")
                             self.state.reset()
                             print("SELFTEST after-close convo-model=\(self.state.model) saved-unchanged=\(Settings.model == saved)")
+                            self.state.inputEdited("/son")
+                            print("SELFTEST defaultable=\(self.state.defaultableCommand ?? "-")")
+                            _ = self.state.saveAsDefault()
+                            print("SELFTEST shift-enter saved=\(Settings.model) msg=\(self.state.answer) input='\(self.state.input)'")
                             exit(0)
                         }
                     }

@@ -51,6 +51,28 @@ final class AppState: ObservableObject {
     var backend: String { sessionBackend ?? Settings.backend }
     static let modelNames = ["haiku", "sonnet", "opus"]
     static let backendNames = ["local", "claude", "auto"]
+    private var savingDefault = false
+
+    /// The model/backend command Shift+Enter would save, if one is picked.
+    var defaultableCommand: String? {
+        let name: String?
+        if let chip, input.trimmingCharacters(in: .whitespaces).isEmpty { name = chip }
+        else if chip == nil { name = selectedHint?.name }
+        else { name = nil }
+        guard let name, Self.modelNames.contains(name) || Self.backendNames.contains(name) else { return nil }
+        return name
+    }
+
+    /// Shift+Enter on /opus, /local …: make it the saved default. Returns false if nothing to save.
+    func saveAsDefault() -> Bool {
+        guard let name = defaultableCommand else { return false }
+        chip = nil
+        input = "/\(name)"
+        savingDefault = true
+        submit()
+        savingDefault = false
+        return true
+    }
     @Published var flipX = false             // pill sits left of the cursor (near right edge)
     @Published var flipY = false             // pill sits above the cursor (near bottom edge)
     @Published var footnote: String?          // e.g. "Qwen3 1.7B · offline"
@@ -88,7 +110,7 @@ final class AppState: ObservableObject {
             .init(name: "haiku", args: "", help: "fastest Claude" + current("haiku")),
             .init(name: "sonnet", args: "", help: "balanced Claude" + current("sonnet")),
             .init(name: "opus", args: "", help: "smartest Claude" + current("opus")),
-            .init(name: "auto", args: "", help: "Claude, offline model as backup"),
+            .init(name: "auto", args: "", help: "Claude, offline backup"),
             .init(name: "local", args: "", help: "always use the offline model"),
             .init(name: "claude", args: "", help: "always use Claude"),
             .init(name: "hide", args: "", help: "hide from screen sharing" + mark(Settings.hideFromCapture)),
@@ -479,9 +501,25 @@ final class AppState: ObservableObject {
                 answer = "Use /haiku, /sonnet or /opus. Now: \(model.capitalized)."
                 return
             }
+            if savingDefault {
+                Settings.model = m
+                sessionModel = nil
+                if Settings.backend == "local" { Settings.backend = "auto" }
+                if sessionBackend == "local" { sessionBackend = nil }
+                answer = "Claude \(m.capitalized) is now your default."
+                return
+            }
             sessionModel = m
             if backend == "local" { sessionBackend = "auto" }
             answer = "Using Claude \(m.capitalized) for this conversation."
+        case let n where savingDefault && Self.backendNames.contains(n):
+            Settings.backend = name
+            sessionBackend = nil
+            answer = switch name {
+            case "local": "The offline model is now your default."
+            case "claude": "Claude (even offline) is now your default."
+            default: "Claude, with the offline model as backup, is now your default."
+            }
         case "auto":
             sessionBackend = "auto"
             answer = "For this conversation: Claude, and \(LocalRunner.displayName) when you're offline."

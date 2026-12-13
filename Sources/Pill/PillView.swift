@@ -107,7 +107,7 @@ struct PillView: View {
     }
 
     private func layoutKey(_ w: CGFloat, _ inputH: CGFloat) -> String {
-        "\(w)|\(inputH)|\(state.chip ?? "")|\(state.hintStart)|\(answerText.count)|\(state.isLoading)|\(state.commandHints.map(\.name))|\(state.footnote ?? "")|\(state.isComposingReply)"
+        "\(w)|\(inputH)|\(state.chip ?? "")|\(state.hintStart)|\(answerText.count)|\(state.isLoading)|\(state.commandHints.map(\.name))|\(state.footnote ?? "")|\(state.isComposingReply)|\(state.defaultableCommand != nil)"
     }
 
     private var cornerAnchor: UnitPoint {
@@ -139,10 +139,12 @@ struct PillView: View {
                 VStack(alignment: .leading, spacing: 1) {
                     ForEach(state.shownHints, id: \.name) { c in
                         let isSel = c.name == selected
+                        let isLastShown = c.name == state.shownHints.last?.name
+                            && state.commandHints.count > state.shownHints.endIndex
                         HStack(spacing: 10) {
                             Text(c.usage).foregroundStyle(Color.white.opacity(isSel ? 1 : 0.75))
                             Text(c.help).foregroundStyle(Color.white.opacity(isSel ? 0.6 : 0.4))
-                            Spacer(minLength: 0)
+                            Spacer(minLength: isLastShown ? 28 : 0)   // room for the "+N" count
                         }
                         .font(.system(size: 13))
                         .lineLimit(1)
@@ -168,6 +170,15 @@ struct PillView: View {
                 .frame(width: w + 16, alignment: .leading)
                 .padding(.horizontal, -8)
                 .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .topLeading)))
+            }
+
+            if state.defaultableCommand != nil && !state.isLoading {
+                Text(state.chip == nil ? "↩ this chat   ⇥ one message   ⇧↩ default"
+                                       : "type a message, or ↩ this chat   ⇧↩ default")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color.white.opacity(0.4))
+                    .frame(width: w, alignment: .leading)
+                    .transition(.opacity)
             }
 
             if state.isLoading && state.answer.isEmpty {
@@ -422,7 +433,7 @@ struct PillTextField: NSViewRepresentable {
         func textView(_ tv: NSTextView, doCommandBy sel: Selector) -> Bool {
             if sel == #selector(NSResponder.insertNewline(_:)) {
                 if NSApp.currentEvent?.modifierFlags.contains(.shift) == true {
-                    tv.insertNewlineIgnoringFieldEditor(nil)
+                    if !state.saveAsDefault() { tv.insertNewlineIgnoringFieldEditor(nil) }
                 } else {
                     state.submitOrComplete()
                 }

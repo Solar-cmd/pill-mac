@@ -45,7 +45,7 @@ Pill has no Dock or menu bar icon. Type `/quit` in the pill to quit it.
 | --- | --- |
 | `/screen` | Ask about what's on your screen (type your question after it) |
 | `/long` | A detailed answer, 2–4 paragraphs (type your question after it) |
-| `/haiku`, `/sonnet`, `/opus` | Choose the Claude model |
+| `/haiku`, `/sonnet`, `/opus` | Choose the Claude model (default Sonnet) |
 | `/auto` | Claude normally, the offline model when there's no internet (default) |
 | `/local` | Always use the offline model |
 | `/claude` | Always use Claude |
@@ -56,7 +56,7 @@ Pill has no Dock or menu bar icon. Type `/quit` in the pill to quit it.
 | `/help` | List commands |
 | `/quit` | Quit Pill |
 
-Every command is one word. For `/haiku`, `/sonnet`, `/opus`, `/local`, `/claude` and `/auto`: **Enter** switches for the rest of the conversation (until you close the pill), while **Tab** makes a tag that applies to just that one message, e.g. `[/opus] explain this proof`. A note under the answer shows when a different model answered.
+Every command is one word. For `/haiku`, `/sonnet`, `/opus`, `/local`, `/claude` and `/auto`: **Enter** switches for the rest of the conversation (until you close the pill), while **Tab** makes a tag that applies to just that one message, e.g. `[/opus] explain this proof`. **Shift+Enter** makes it your saved default. A note under the answer shows when a different model answered.
 
  **Tab** (or Enter) on a highlighted command turns it into a tag in front of your message, like `[/screen] what app is this`; typing `/screen ` with a space does the same. **Backspace** at the start of the line removes the tag.
 
