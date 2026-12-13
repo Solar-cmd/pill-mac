@@ -35,7 +35,7 @@ Pill has no Dock or menu bar icon. Type `/quit` in the pill to quit it.
 | **Shift+Enter** | New line |
 | **Esc** | Close (ends the conversation) |
 | **Double-tap Shift** (pill open, you clicked elsewhere) | Put typing back in the pill |
-| **⌘C** (nothing selected) | Copy the answer |
+| **⌘C** (nothing selected) | Copy the answer (just the code, if it has code) |
 | **↑ / ↓**, **Tab** | Pick a slash command |
 | **↑ / ↓**, **Page Up / Down** | Scroll a long answer |
 
@@ -45,6 +45,8 @@ Pill has no Dock or menu bar icon. Type `/quit` in the pill to quit it.
 | --- | --- |
 | `/screen` | Ask about what's on your screen (type your question after it) |
 | `/long` | A detailed answer, 2–4 paragraphs (type your question after it) |
+| `/clip` | Ask about the text or image you copied (type your question after it) |
+| `/last` | Bring back your last conversation, even after a restart |
 | `/haiku`, `/sonnet`, `/opus` | Choose the Claude model (default Sonnet) |
 | `/auto` | Claude normally, the offline model when there's no internet (default) |
 | `/local` | Always use the offline model |
@@ -52,6 +54,7 @@ Pill has no Dock or menu bar icon. Type `/quit` in the pill to quit it.
 | `/hide` | Toggle hiding from screenshots and screen sharing |
 | `/top` | Toggle staying above everything vs. just above normal windows |
 | `/new` | Start a new conversation |
+| `/login` | Toggle starting Pill when you log in |
 | `/status` | Show current settings |
 | `/help` | List commands |
 | `/quit` | Quit Pill |

@@ -7,6 +7,30 @@ enum Metrics {
     static let answerLineSpacing: CGFloat = 3
     static let hintFont = NSFont.systemFont(ofSize: 13)
     static let chipFont = NSFont.systemFont(ofSize: 14, weight: .medium)
+    static let codeFont = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+    static let codeHPad: CGFloat = 11, codeVPad: CGFloat = 8, partSpacing: CGFloat = 8
+
+    /// Natural width of an answer (prose and code blocks), before capping.
+    static func answerWidth(_ s: String) -> CGFloat {
+        AnswerParts.split(s).map { part -> CGFloat in
+            switch part {
+            case .text(let t): width(t, font: answerFont) + 4
+            case .code(let c): width(c, font: codeFont) + codeHPad * 2 + 4
+            }
+        }.max() ?? 0
+    }
+
+    /// Height of an answer wrapped to `w`.
+    static func answerHeight(_ s: String, width w: CGFloat) -> CGFloat {
+        let parts = AnswerParts.split(s)
+        let sum = parts.reduce(CGFloat(0)) { acc, part in
+            switch part {
+            case .text(let t): acc + height(t, font: answerFont, width: w, lineSpacing: answerLineSpacing)
+            case .code(let c): acc + height(c, font: codeFont, width: w - codeHPad * 2) + codeVPad * 2
+            }
+        }
+        return sum + partSpacing * CGFloat(max(parts.count - 1, 0))
+    }
     static let chipGap: CGFloat = 7
     /// Space the tag takes in front of the text, including the gap.
     static func chipWidth(_ name: String?) -> CGFloat {
@@ -101,7 +125,7 @@ struct PillView: View {
 
     private var innerWidth: CGFloat {
         let iw = chipW + Metrics.width(state.input, font: Metrics.inputFont) + 12   // room for the caret
-        let aw = answerText.isEmpty ? 0 : Metrics.width(answerText, font: Metrics.answerFont) + 4
+        let aw = answerText.isEmpty ? 0 : Metrics.answerWidth(answerText)
         let hw = hintLines.map { Metrics.width($0, font: Metrics.hintFont) + 8 }.max() ?? 0
         return min(max(iw, aw, hw, Metrics.minInner), Metrics.maxInner)
     }
@@ -188,8 +212,7 @@ struct PillView: View {
             }
 
             if !answerText.isEmpty {
-                let ah = Metrics.height(answerText, font: Metrics.answerFont, width: w,
-                                        lineSpacing: Metrics.answerLineSpacing)
+                let ah = Metrics.answerHeight(answerText, width: w)
                 if ah > Metrics.maxAnswerHeight {
                     ScrollView(.vertical, showsIndicators: false) { answerLabel }
                         .scrollPosition($answerScroll)
@@ -209,7 +232,10 @@ struct PillView: View {
             }
 
             let canScroll = !answerText.isEmpty && maxScroll > 1 && state.answerMaxScroll > 1
-            let note = [state.footnote, canScroll ? "↑↓ to scroll" : nil].compactMap { $0 }.joined(separator: " · ")
+            let hasCode = !state.isLoading && !AnswerParts.code(in: answerText).isEmpty
+                && state.footnote?.hasPrefix("Copied") != true
+            let note = [state.footnote, hasCode ? "⌘C copies code" : nil, canScroll ? "↑↓ to scroll" : nil]
+                .compactMap { $0 }.joined(separator: " · ")
             if !note.isEmpty, !answerText.isEmpty {
                 Text(note)
                     .font(.system(size: 11))
@@ -248,14 +274,35 @@ struct PillView: View {
     }
 
     private var answerLabel: some View {
-        let attributed = MarkdownCache.render(answerText)
-        return Text(attributed)
-            .font(.system(size: 15))
-            .lineSpacing(Metrics.answerLineSpacing)
-            .foregroundStyle(Color.white.opacity(state.error != nil ? 0.6 : state.isComposingReply ? 0.45 : 0.92))
-            .contentTransition(.identity)      // streamed words appear without crossfading
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
+        let opacity = state.error != nil ? 0.6 : state.isComposingReply ? 0.45 : 0.92
+        return VStack(alignment: .leading, spacing: Metrics.partSpacing) {
+            ForEach(Array(AnswerParts.split(answerText).enumerated()), id: \.offset) { _, part in
+                switch part {
+                case .text(let t):
+                    Text(MarkdownCache.render(t))
+                        .font(.system(size: 15))
+                        .lineSpacing(Metrics.answerLineSpacing)
+                        .foregroundStyle(Color.white.opacity(opacity))
+                        .contentTransition(.identity)      // streamed words appear without crossfading
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                case .code(let c):
+                    Text(c)
+                        .font(.system(size: 13, design: .monospaced))
+                        .foregroundStyle(Color(red: 1.0, green: 0.93, blue: 0.86).opacity(opacity))
+                        .contentTransition(.identity)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, Metrics.codeHPad)
+                        .padding(.vertical, Metrics.codeVPad)
+                        .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(Color.black.opacity(0.28)))
+                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.08), lineWidth: 1))
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -472,15 +519,15 @@ struct PillTextField: NSViewRepresentable {
 
 /// Inline-markdown parsing of the answer, remembered for the last text (layout asks repeatedly).
 enum MarkdownCache {
-    private static var lastText = ""
-    private static var lastValue = AttributedString("")
+    private static var cache: [String: AttributedString] = [:]
 
     static func render(_ text: String) -> AttributedString {
-        if text == lastText { return lastValue }
-        lastText = text
-        lastValue = (try? AttributedString(
+        if let v = cache[text] { return v }
+        if cache.count > 32 { cache.removeAll(keepingCapacity: true) }
+        let v = (try? AttributedString(
             markdown: text,
             options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
-        return lastValue
+        cache[text] = v
+        return v
     }
 }

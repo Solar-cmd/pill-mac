@@ -107,6 +107,8 @@ final class AppState: ObservableObject {
         return [
             .init(name: "screen", args: "question", help: "ask about your screen"),
             .init(name: "long", args: "question", help: "a detailed answer"),
+            .init(name: "clip", args: "question", help: "ask about what you copied"),
+            .init(name: "last", args: "", help: "bring back your last chat"),
             .init(name: "haiku", args: "", help: "fastest Claude" + current("haiku")),
             .init(name: "sonnet", args: "", help: "balanced Claude" + current("sonnet")),
             .init(name: "opus", args: "", help: "smartest Claude" + current("opus")),
@@ -116,6 +118,7 @@ final class AppState: ObservableObject {
             .init(name: "hide", args: "", help: "hide from screen sharing" + mark(Settings.hideFromCapture)),
             .init(name: "top", args: "", help: "stay above everything" + mark(Settings.aboveEverything)),
             .init(name: "new", args: "", help: "start a new conversation"),
+            .init(name: "login", args: "", help: "start Pill at login" + mark(LoginItem.isOn)),
             .init(name: "status", args: "", help: "current settings"),
             .init(name: "help", args: "", help: "list commands"),
             .init(name: "quit", args: "", help: "quit Pill"),
@@ -346,6 +349,30 @@ final class AppState: ObservableObject {
             detailed = true
         }
 
+        if q == "/last" {
+            chip = nil
+            restoreLastChat()
+            return
+        }
+        var historyQuestion: String?
+        var extraNote: String?
+        if q == "/clip" || q.hasPrefix("/clip ") {
+            let rest = q.dropFirst("/clip".count).trimmingCharacters(in: .whitespaces)
+            let question = rest.isEmpty ? "Explain this briefly." : rest
+            switch Clipboard.read() {
+            case .text(let t):
+                q = "Here's what I copied:\n\n\"\"\"\n\(t)\n\"\"\"\n\n\(question)"
+                historyQuestion = "[copied: \(t.prefix(1500))] \(question)"
+                extraNote = "with clipboard"
+            case .image(let jpeg):
+                askWithImage(question, image: jpeg, note: "with copied image", label: "[shared a copied image] ")
+                return
+            case .empty:
+                error = "The clipboard is empty. Copy some text or an image first."
+                return
+            }
+        }
+
         if q == "/screen" || q.hasPrefix("/screen ") {
             let rest = q.dropFirst("/screen".count).trimmingCharacters(in: .whitespaces)
             askAboutScreen(rest.isEmpty ? "What's on my screen? Point out anything that matters." : rest)
@@ -369,7 +396,7 @@ final class AppState: ObservableObject {
             }
             return
         }
-        pendingQuestion = q
+        pendingQuestion = historyQuestion ?? q
         if nextDetailed { detailed = true; nextDetailed = false }
 
         let backend = oneBackend ?? (oneModel != nil ? "claude" : self.backend)
@@ -381,6 +408,7 @@ final class AppState: ObservableObject {
         isLoading = true
         if useLocal {
             footnote = "\(LocalRunner.displayName) · offline" + (detailed ? " · detailed" : "")
+                + (extraNote.map { " · \($0)" } ?? "")
             local.run(
                 prompt: q,
                 history: history.suffix(10).map { ($0.user, $0.assistant) },
@@ -388,7 +416,7 @@ final class AppState: ObservableObject {
                 onDelta: { [weak self] t in self?.appendDelta(t) },
                 onFinish: { [weak self] err in self?.finish(err) })
         } else {
-            footnote = [modelNote, detailed ? "Detailed" : nil].compactMap { $0 }.joined(separator: " · ")
+            footnote = [modelNote, detailed ? "Detailed" : nil, extraNote].compactMap { $0 }.joined(separator: " · ")
             if footnote?.isEmpty == true { footnote = nil }
             claude.run(
                 prompt: withHistory(q),
@@ -407,12 +435,13 @@ final class AppState: ObservableObject {
     func copyAnswer() {
         let text = answer.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
+        let code = AnswerParts.code(in: text)          // answers with code: copy just the code
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
+        NSPasteboard.general.setString(code.isEmpty ? text : code.joined(separator: "\n\n"), forType: .string)
         let previous = footnote
-        footnote = "Copied"
+        footnote = code.isEmpty ? "Copied" : "Copied code"
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
-            if self?.footnote == "Copied" { self?.footnote = previous }
+            if self?.footnote?.hasPrefix("Copied") == true { self?.footnote = previous }
         }
     }
 
@@ -423,28 +452,55 @@ final class AppState: ObservableObject {
             return
         }
         isLoading = true
-        footnote = "with screenshot"
-        pendingQuestion = "[shared a screenshot] " + question
-        let prompt = withHistory(question)
         Task { @MainActor in
             do {
                 let jpeg = try await ScreenGrab.capture()
                 guard self.isLoading else { return }   // cancelled meanwhile
-                self.claude.run(
-                    prompt: prompt,
-                    image: jpeg,
-                    model: model,
-                    onDelta: { [weak self] t in self?.appendDelta(t) },
-                    onResult: { [weak self] r in
-                        guard let self else { return }
-                        self.flushDeltas()
-                        if self.answer.isEmpty { self.answer = r }
-                    },
-                    onFinish: { [weak self] err in self?.finish(err) })
+                self.askWithImage(question, image: jpeg, note: "with screenshot", label: "[shared a screenshot] ")
             } catch {
                 self.finish("Couldn't capture the screen: \(error.localizedDescription)")
             }
         }
+    }
+
+    /// Sends an image (screenshot or copied picture) with the question. Images need Claude.
+    private func askWithImage(_ question: String, image: Data, note: String, label: String) {
+        isLoading = true
+        footnote = note
+        pendingQuestion = label + question
+        claude.run(
+            prompt: withHistory(question),
+            image: image,
+            model: model,
+            onDelta: { [weak self] t in self?.appendDelta(t) },
+            onResult: { [weak self] r in
+                guard let self else { return }
+                self.flushDeltas()
+                if self.answer.isEmpty { self.answer = r }
+            },
+            onFinish: { [weak self] err in self?.finish(err) })
+    }
+
+    // MARK: Last chat
+
+    func saveLastChat() { LastChat.save(history) }
+
+    private func restoreLastChat() {
+        let turns = LastChat.load()
+        guard let last = turns.last else {
+            isCommandOutput = true
+            input = ""
+            answer = "No earlier conversation yet."
+            return
+        }
+        history = turns
+        input = last.user
+        lastSubmitted = last.user
+        answer = last.assistant
+        isCommandOutput = false
+        footnote = "Last chat · \(turns.count) message\(turns.count == 1 ? "" : "s")"
+        selectMessage()   // type to reply and keep going
+        prepare()
     }
 
     private func finish(_ err: String?) {
@@ -490,6 +546,7 @@ final class AppState: ObservableObject {
             nextDetailed = true
             answer = "Your next answer will be detailed."
         case "new", "clear":
+            saveLastChat()
             history = []
             answer = "Started a new conversation."
         case "help", "":
@@ -541,6 +598,8 @@ final class AppState: ObservableObject {
             Settings.aboveEverything = v
             onSettingsChanged?()
             answer = v ? "Staying above everything (screen-saver level)." : "Floating above normal windows only."
+        case "login":
+            answer = LoginItem.set(onOff(LoginItem.isOn) ?? !LoginItem.isOn)
         case "status":
             let backend: String = switch self.backend {
             case "local": "\(LocalRunner.displayName) (offline) always"
@@ -554,6 +613,7 @@ final class AppState: ObservableObject {
                 "Internet: \(isOnline ? "connected" : "offline")",
                 "Hidden from screen sharing: \(Settings.hideFromCapture ? "on" : "off")",
                 "Above everything: \(Settings.aboveEverything ? "on" : "off")",
+                "Start at login: \(LoginItem.isOn ? "on" : "off")",
             ].joined(separator: "\n")
         case "quit", "exit":
             NSApp.terminate(nil)

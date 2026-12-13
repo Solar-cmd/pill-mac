@@ -7,14 +7,15 @@ final class ClaudeRunner {
     You answer questions inside a tiny popup on a Mac. Reply in one short plain-text paragraph: \
     usually 1-3 sentences and under 60 words. Lead with the answer itself, with no preamble \
     or sign-off. Never use bullet points, numbered lists, headings, bold, tables or other markdown. \
-    If code is essential, include at most one short snippet inline in backticks.
+    When the answer is code (or needs it), give one short sentence, then the code in a single \
+    fenced ``` block, as short as possible; the length limits don't apply to the code itself.
     """
 
     static let detailedPrompt = """
     You answer questions inside a small popup on a Mac. The user asked for a detailed answer: \
     explain thoroughly in 2-4 short plain-text paragraphs (up to about 250 words), leading with the \
     direct answer. Never use bullet points, numbered lists, headings, bold, tables or other markdown. \
-    If code is essential, include at most one short snippet inline in backticks.
+    When code helps, put it in fenced ``` blocks between the paragraphs.
     """
 
     private var process: Process?

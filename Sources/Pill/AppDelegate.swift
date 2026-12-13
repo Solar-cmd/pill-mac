@@ -82,6 +82,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        state.saveLastChat()
         state.claude.discardWarm()
         state.local.shutdown()
     }
@@ -147,6 +148,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func hide() {
+        state.saveLastChat()
         pillHasKeys = false
         state.cancel()
         state.idle()
