@@ -1,4 +1,5 @@
 import AppKit
+import Carbon
 import Combine
 import SwiftUI
 
@@ -280,6 +281,15 @@ extension AppDelegate {
                     print("SELFTEST keystest selectall=\(self.state.textView?.selectedRange().length ?? -1)")
                     self.after(0.2) {
                         self.snapshot("k2-selection", dir)
+                        // Secure input is detected (enabled here by this process itself), and the
+                        // notice shows over an answer as a footnote without touching the answer.
+                        EnableSecureEventInput()
+                        let detected = IsSecureEventInputEnabled()
+                        DisableSecureEventInput()
+                        self.state.answer = "4"
+                        self.state.notice(Self.secureInputNote)
+                        print("SELFTEST keystest secure-input detected=\(detected) answer=\(self.state.answer) footnote-set=\(self.state.footnote == Self.secureInputNote)")
+                        self.state.answer = ""
                         self.typeKey(String(UnicodeScalar(27)), code: 53)              // Esc
                         self.after(0.4) {
                             print("SELFTEST keystest esc shown=\(self.state.isShown) visible=\(self.panel.isVisible) keys=\(self.pillHasKeys)")

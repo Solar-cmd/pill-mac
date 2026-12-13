@@ -73,7 +73,7 @@ The first `/screen` asks macOS for permission. Allow Pill in **System Settings �
 
 **Accessibility** (recommended): lets you type into Pill without taking focus from the app you're in, and lets `/highlight` read the text you've highlighted there (some apps don't share their selection; copy and use `/clip` there). Pill asks the first time it opens; allow it in **System Settings → Privacy & Security → Accessibility**, then quit Pill (`/quit`) and open it again. Until then Pill still works, but it takes the keyboard while it's open. `/status` shows which mode is active.
 
-While Pill is borrowing keys, ⌘ shortcuts other than editing ones (⌘C/V/X/A/Z, ⌘ with arrows or Delete), Ctrl combinations and F-keys still go to your app. Fields where macOS turns on secure input (password fields) don't share keystrokes, so Pill can't borrow them there; input methods (e.g. Chinese or Japanese) aren't supported while borrowing.
+While Pill is borrowing keys, ⌘ shortcuts other than editing ones (⌘C/V/X/A/Z, ⌘ with arrows or Delete), Ctrl combinations and F-keys still go to your app. When a password field has macOS's secure input on, keystrokes can't be borrowed, so Pill takes the keyboard that time and tells you; input methods (e.g. Chinese or Japanese) aren't supported while borrowing.
 
 If your System Settings won't open and SIP is disabled, `scripts/grant-permissions.sh` grants both from Terminal (`sudo ./scripts/grant-permissions.sh`). It writes to the system permissions database, so only use it if you know what that means.
 
@@ -114,6 +114,10 @@ Pill.app/Contents/MacOS/Pill --selftest /tmp/pill "What is 2+2?" --then "Times t
 ```
 
 Other modes: `--local` (offline model), `--scroll` (with a `/long` question), `--commands` (command list, tags, model switching), `--typing` (measures text wrapping while typing), `--keystest` (typing, editing and pass-through keys routed as the event tap routes them, with the panel never key) and `--edge` (retry after errors, offline images, a 20k-character paste, a very long answer, and offline-model start-up).
+
+### Focus demo
+
+`demo/focus-test.html` is a page with a question box that shows, live, whether its window and box have focus and how many keys reach it. Open it in a browser, click the box, then double-tap Shift and type in Pill: the page should stay focused and its key count shouldn't move.
 
 ## Privacy
 

@@ -1,4 +1,5 @@
 import AppKit
+import Carbon
 import Combine
 import SwiftUI
 
@@ -24,6 +25,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var keyCapture: KeyCapture!
     var askedForTrust = false
     var clickMonitor: Any?
+    /// While borrowing keys: watches for a password field turning on secure input.
+    var secureInputTimer: Timer?
+    static let secureInputNote = "A password field has secure input on, so Pill took the keyboard this time. Click back into your app when you're done."
     var followCursor = true
     let cursorGap = CGSize(width: 18, height: 16)   // pill corner offset from the pointer
 
@@ -163,22 +167,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         askForTrustOnce()
         pillHasKeys = true
         panel.makeFirstResponder(state.textView)
-        if KeyCapture.isTrusted, keyCapture.start() {
+        // Secure input (a focused password field) hides keystrokes from event taps, so they'd go
+        // to that field instead. Take the keyboard then, and say why.
+        let secure = IsSecureEventInputEnabled()
+        if !secure, KeyCapture.isTrusted, keyCapture.start() {
             panel.allowsKey = false
             state.keysWithoutFocus = true
             caretView?.drawsCaretWithoutFocus = true
+            watchSecureInput()
         } else {
-            state.keysWithoutFocus = false
-            panel.allowsKey = true
-            panel.makeKeyAndOrderFront(nil)
-            panel.makeFirstResponder(state.textView)
+            takeKeyboard()
+            if secure && KeyCapture.isTrusted { state.notice(Self.secureInputNote) }
         }
+    }
+
+    /// The fallback: the panel becomes the key window (Pill still doesn't activate).
+    func takeKeyboard() {
+        keyCapture.stop()
+        secureInputTimer?.invalidate()
+        secureInputTimer = nil
+        state.keysWithoutFocus = false
+        caretView?.drawsCaretWithoutFocus = false
+        panel.allowsKey = true
+        panel.makeKeyAndOrderFront(nil)
+        panel.makeFirstResponder(state.textView)
+    }
+
+    /// Secure input can turn on while you type (a password prompt appears), so check while borrowing.
+    func watchSecureInput() {
+        secureInputTimer?.invalidate()
+        let t = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+            guard let self, self.pillHasKeys, self.state.keysWithoutFocus, IsSecureEventInputEnabled() else { return }
+            self.takeKeyboard()
+            self.state.notice(Self.secureInputNote)
+        }
+        RunLoop.main.add(t, forMode: .common)
+        secureInputTimer = t
     }
 
     /// Hands the keyboard back to the app you're in; the pill stays where it is.
     func releaseKeyboard() {
         guard pillHasKeys else { return }
         keyCapture.stop()
+        secureInputTimer?.invalidate()
+        secureInputTimer = nil
         pillHasKeys = false
         state.keysWithoutFocus = false
         caretView?.drawsCaretWithoutFocus = false

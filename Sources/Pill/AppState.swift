@@ -394,6 +394,21 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// A short message about Pill itself. In an empty pill it shows as the answer and goes away
+    /// once you type; over an answer it shows briefly as the footnote.
+    func notice(_ text: String) {
+        if answer.isEmpty, !isLoading, error == nil {
+            answer = text
+            isCommandOutput = true
+            return
+        }
+        let previous = footnote
+        footnote = text
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+            if self?.footnote == text { self?.footnote = previous }
+        }
+    }
+
     func copyAnswer() {
         let text = answer.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
