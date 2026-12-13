@@ -257,8 +257,12 @@ struct PillTextField: NSViewRepresentable {
                 return true                     // never insert a tab character
             }
             if sel == #selector(NSResponder.cancelOperation(_:)) {
-                state.onEscape?()
+                state.escapePressed()
                 return true
+            }
+            // ⌥↩ on an approval: always allow this kind of action here.
+            if sel == #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)), state.prompt != nil {
+                return state.answerPrompt(always: true)
             }
             return false
         }

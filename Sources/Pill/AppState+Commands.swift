@@ -9,6 +9,8 @@ extension AppState {
         return [
             .init(name: "screen", args: "question", help: "ask about your screen"),
             .init(name: "point", args: "question", help: "Claude points at the answer on screen"),
+            .init(name: "do", args: "task", help: "Claude does it, asking before anything risky"),
+            .init(name: "stop", args: "", help: "stop what Claude is doing"),
             .init(name: "long", args: "question", help: "a detailed answer"),
             .init(name: "highlight", args: "question",
                   help: "ask about highlighted text" + (selectionAtOpen != nil ? " · found" : "")),
@@ -23,6 +25,9 @@ extension AppState {
             .init(name: "hide", args: "", help: "hide from screen sharing" + mark(Settings.hideFromCapture)),
             .init(name: "top", args: "", help: "stay above everything" + mark(Settings.aboveEverything)),
             .init(name: "cursor", args: "", help: "Claude's cursor in screen sharing" + mark(Settings.cursorInCapture)),
+            .init(name: "allow", args: "", help: "actions you always allow · \(AllowRules.all.count)"),
+            .init(name: "grant", args: "", help: "permissions Claude needs"),
+            .init(name: "log", args: "", help: "what Claude did last task"),
             .init(name: "new", args: "", help: "start a new conversation"),
             .init(name: "login", args: "", help: "start Pill at login" + mark(LoginItem.isOn)),
             .init(name: "status", args: "", help: "current settings"),
@@ -117,6 +122,57 @@ extension AppState {
             Settings.hideFromCapture = v
             onSettingsChanged?()
             answer = v ? "Hidden from screenshots and screen sharing." : "Visible in screenshots and screen sharing."
+        case "stop":
+            if agentRunning() {
+                onStopAgent?()
+                answer = "Stopped. Nothing more will happen."
+            } else {
+                answer = "Claude isn't doing anything right now."
+            }
+        case "allow":
+            let rules = AllowRules.all.sorted()
+            if arg == "clear" || arg == "none" {
+                AllowRules.clear()
+                answer = "Cleared. Claude asks again before those actions."
+            } else if let n = arg.flatMap(Int.init), n >= 1, n <= rules.count {
+                AllowRules.remove(rules[n - 1])
+                answer = "Removed: \(AllowRules.describe(rules[n - 1]))."
+            } else if rules.isEmpty {
+                answer = "Nothing is always allowed. When Claude asks, ⌥↩ allows that kind of action from then on (never for risky ones)."
+            } else {
+                answer = "Always allowed:\n" + rules.enumerated().map { "\($0 + 1). \(AllowRules.describe($1))" }.joined(separator: "\n")
+                    + "\n\n/allow 2 removes one · /allow clear removes all"
+            }
+        case "grant":
+            let ax = AXIsProcessTrusted()
+            let screen = CGPreflightScreenCaptureAccess()
+            answer = [
+                "Accessibility (see and act in apps): \(ax ? "allowed" : "missing")",
+                "Screen Recording (/screen, images for Claude): \(screen ? "allowed" : "missing")",
+                ax && screen ? "All set." : "Opening System Settings, so you can allow Pill.",
+            ].joined(separator: "\n")
+            if !ax {
+                NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
+            } else if !screen {
+                CGRequestScreenCaptureAccess()
+            }
+        case "log":
+            if arg == "clear" {
+                AuditLog.shared.clear()
+                answer = "Cleared the log of what Claude did."
+            } else if let task = AuditLog.shared.lastTask() {
+                let lines = AuditLog.shared.lines(task: task)
+                answer = "Last task, step by step:\n" + lines.map { l in
+                    let tool = l["tool"] as? String ?? "?"
+                    let target = (l["target"] as? String).flatMap { $0.isEmpty ? nil : " · " + $0 } ?? ""
+                    let who = l["approver"] as? String ?? ""
+                    let decided = ["user", "user-always"].contains(who) ? " · you allowed" : (l["decision"] as? String == "deny" ? " · blocked" : "")
+                    let result = l["result"] as? String ?? ""
+                    return "\(l["step"] ?? "?"). \(tool)\(target)\(decided)" + (result == "ok" ? "" : " — " + result.prefix(80))
+                }.joined(separator: "\n") + "\n\nFull log: ~/Library/Application Support/Pill/audit.jsonl · /log clear"
+            } else {
+                answer = "Claude hasn't done anything yet."
+            }
         case "cursor":
             let v = arg == "show" ? true : arg == "hide" ? false : onOff(Settings.cursorInCapture) ?? !Settings.cursorInCapture
             Settings.cursorInCapture = v
@@ -143,6 +199,8 @@ extension AppState {
                 "Hidden from screen sharing: \(Settings.hideFromCapture ? "on" : "off")",
                 "Above everything: \(Settings.aboveEverything ? "on" : "off")",
                 "Claude's cursor in screen sharing: \(Settings.cursorInCapture ? "on" : "off")",
+                "Agent: \(agentRunning() ? "working" : "idle") · always-allowed actions: \(AllowRules.all.count)",
+                "Accessibility: \(AXIsProcessTrusted() ? "allowed" : "missing") · Screen Recording: \(CGPreflightScreenCaptureAccess() ? "allowed" : "missing")",
                 "Start at login: \(LoginItem.isOn ? "on" : "off")",
                 "Read highlighted text: \(Selection.isAllowed ? "allowed" : "needs Accessibility permission")",
                 "Typing: \(keysWithoutFocus ? "without taking focus" : "takes the keyboard (allow Accessibility to change)")",

@@ -113,9 +113,21 @@ final class AgentRunner {
         try? stdin.fileHandleForWriting.close()
     }
 
-    func stop() {
-        if let p = process, p.isRunning { p.terminate() }
+    /// Terminates the CLI at once (SIGKILL if it hasn't exited 100 ms later).
+    /// `exited` is called when it's gone.
+    func stop(exited: (@Sendable () -> Void)? = nil) {
+        guard let p = process else { exited?(); return }
         process = nil
+        guard p.isRunning else { exited?(); return }
+        p.terminate()
+        let pid = p.processIdentifier
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) {
+            if p.isRunning { kill(pid, SIGKILL) }
+        }
+        DispatchQueue.global().async {
+            p.waitUntilExit()
+            exited?()
+        }
     }
 
     /// The events in one stream-json line.

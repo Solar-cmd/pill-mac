@@ -7,18 +7,39 @@ import ApplicationServices
 /// Shared across queues on purpose: its settings are fixed before a task starts, and the
 /// element registry locks itself.
 final class ToolRouter: ToolProvider, @unchecked Sendable {
-    /// Phase 0 has no policy engine yet, so mutating tools may act only in these apps.
-    /// Pill itself means its private test window. Replaced by `Policy` in Phase 2.
-    static let phase0Apps: Set<String> = ["local.pill.ask", "com.apple.TextEdit"]
-
     /// The tools a task may use. `/point` gets only the read-only ones, so it can't click
     /// even if the model asks: the server doesn't list or run anything else.
     static let pointTools: Set<String> = ["observe", "move", "highlight", "wait", "checkpoint", "finish"]
     /// Phase 0's bridge test: observe, one verified click, finish.
     static let clickTestTools: Set<String> = ["observe", "click", "finish"]
+    /// `/do`: pointing plus actions, every one of them through `Policy`.
+    static let doTools: Set<String> = pointTools.union(["click", "type", "key", "scroll", "app", "ask"])
 
     var allowed = ToolRouter.pointTools
+    /// What the policy treats this task as. Point mode can't act even if a tool slips through.
+    var mode: Policy.Mode = .point
     var target: () -> AgentTarget? = AgentTarget.frontmost
+    /// Saved "always allow" rules.
+    var rules: () -> Set<String> = { AllowRules.all }
+    /// Shows an approval in the pill (called on the main thread) and reports the answer once.
+    var approve: ((Approval, @escaping (Approval.Answer) -> Void) -> Void)?
+    /// Clears an approval or question the user didn't answer in time.
+    var onPromptExpired: (() -> Void)?
+    /// Asks the user a question in the pill (main thread); nil means no answer.
+    var askUser: ((String, @escaping (String?) -> Void) -> Void)?
+    /// When the user last typed, clicked or scrolled (Pill's own events don't count).
+    var lastRealInput: () -> Date? = { nil }
+    var audit: AuditLog? = .shared
+    /// Unanswered approvals count as denied after this long (shorter in self-tests).
+    var approvalTimeout: TimeInterval = ToolRouter.defaultApprovalTimeout
+    let taskID = String(UUID().uuidString.prefix(8)).lowercased()
+
+    let lock = NSLock()
+    var _approvedApps: Set<String> = []
+    var _cancelled = false
+    var _step = 0
+    var _retarget: AgentTarget?
+    var _wake: (() -> Void)?
     /// Draws where the agent is looking or acting; tests may run without one.
     var cursor: AgentCursor?
     var onFinish: ((_ summary: String, _ success: Bool) -> Void)?
@@ -41,10 +62,41 @@ final class ToolRouter: ToolProvider, @unchecked Sendable {
                     .init(name: "max_elements", kind: .integer(min: 10, max: 300), required: false, help: "Most elements to list (default 150)."),
                  ]),
         ToolSpec(mutates: true, name: "click",
-                 help: "Press an element from the latest observe. Returns what changed.",
+                 help: "Click an element from the latest observe (pressed through Accessibility, so the user's pointer doesn't move). Give x and y only when there's no element; that moves the user's pointer and always needs their approval. Returns what changed.",
                  params: [
-                    .init(name: "element_id", kind: .string(maxLength: 12), required: true, help: "Element ID from the latest observe, e.g. e12."),
+                    .init(name: "element_id", kind: .string(maxLength: 12), required: false, help: "Element ID from the latest observe, e.g. e12."),
+                    .init(name: "x", kind: .integer(min: -100_000, max: 100_000), required: false, help: "Screen x in points (only without element_id)."),
+                    .init(name: "y", kind: .integer(min: -100_000, max: 100_000), required: false, help: "Screen y in points (only without element_id)."),
+                    .init(name: "count", kind: .integer(min: 1, max: 3), required: false, help: "2 for a double click (needs the pointer). Default 1."),
                  ]),
+        ToolSpec(mutates: true, name: "type",
+                 help: "Type text into a text field or document: the given element, or whatever has focus in the app. Inserts at the caret, replacing any selection. Refused for password fields.",
+                 params: [
+                    .init(name: "text", kind: .string(maxLength: 5000), required: true, help: "The text to type. Use \\n for new lines."),
+                    .init(name: "element_id", kind: .string(maxLength: 12), required: false, help: "Field to type into, from the latest observe. Omit to use the focused field."),
+                 ]),
+        ToolSpec(mutates: true, name: "key",
+                 help: "Press a key or shortcut in the app, e.g. return, escape, tab, down, cmd+a, cmd+shift+s, f5. Shortcuts that close or quit things need the user's approval.",
+                 params: [.init(name: "combo", kind: .string(maxLength: 40), required: true, help: "Modifiers (cmd, shift, option, ctrl) and one key, joined by +.")]),
+        ToolSpec(mutates: true, name: "scroll",
+                 help: "Scroll a view: the element's scroll area, the one at x,y, or the window's main one.",
+                 params: [
+                    .init(name: "direction", kind: .choice(["up", "down", "left", "right"]), required: true, help: "Which way the content moves into view."),
+                    .init(name: "amount", kind: .integer(min: 1, max: 50), required: false, help: "How far, in lines of about 40 points. Default 8."),
+                    .init(name: "element_id", kind: .string(maxLength: 12), required: false, help: "An element inside the view to scroll."),
+                    .init(name: "x", kind: .integer(min: -100_000, max: 100_000), required: false, help: "Screen x of the view."),
+                    .init(name: "y", kind: .integer(min: -100_000, max: 100_000), required: false, help: "Screen y of the view."),
+                 ]),
+        ToolSpec(mutates: true, name: "app",
+                 help: "Open, bring forward, hide or quit an app. Later tools act in that app. Each of these asks the user first.",
+                 params: [
+                    .init(name: "action", kind: .choice(["launch", "activate", "hide", "quit"]), required: true, help: "launch opens it (bringing it forward); activate brings a running app forward."),
+                    .init(name: "name", kind: .string(maxLength: 80), required: false, help: "The app's name, e.g. TextEdit. Give this or bundle_id."),
+                    .init(name: "bundle_id", kind: .string(maxLength: 120), required: false, help: "The app's bundle ID, e.g. com.apple.TextEdit."),
+                 ]),
+        ToolSpec(mutates: false, name: "ask",
+                 help: "Ask the user a short question when the goal is ambiguous, and wait for their answer (up to about a minute).",
+                 params: [.init(name: "question", kind: .string(maxLength: 300), required: true, help: "One short question.")]),
         ToolSpec(mutates: false, name: "move",
                  help: "Move Claude's own cursor (not the user's pointer) to an element or a point, to show the user where you're looking. Changes nothing on screen.",
                  params: [
@@ -79,7 +131,9 @@ final class ToolRouter: ToolProvider, @unchecked Sendable {
 
     func call(_ spec: ToolSpec, arguments: [String: Any]) async -> ToolResult {
         let start = Date()
+        let note = CallNote()
         var result: ToolResult
+        if isCancelled { return .error(ToolError("the task was stopped")) }
         switch spec.name {
         case "move", "highlight":
             result = await point(spec.name, arguments)
@@ -90,9 +144,13 @@ final class ToolRouter: ToolProvider, @unchecked Sendable {
         default:
             let queue = spec.mutates ? mutations : reads
             result = await withCheckedContinuation { cont in
-                queue.async { cont.resume(returning: self.run(spec.name, arguments)) }
+                queue.async { cont.resume(returning: self.run(spec.name, arguments, note)) }
             }
         }
+        let ms = Int(Date().timeIntervalSince(start) * 1000)
+        audit?.write(.init(task: taskID, step: nextStep(), tool: spec.name, target: note.target, risk: note.risk,
+                           decision: spec.mutates ? note.decision : "n/a", approver: spec.mutates ? note.approver : "-",
+                           result: result.isError ? result.text : "ok", ms: ms, extra: note.extra))
         if !result.isError, var obj = (try? JSONSerialization.jsonObject(with: Data(result.text.utf8))) as? [String: Any] {
             obj["elapsed_ms"] = Int(Date().timeIntervalSince(start) * 1000)
             result.text = ToolResult.json(obj).text
@@ -101,10 +159,15 @@ final class ToolRouter: ToolProvider, @unchecked Sendable {
         return result
     }
 
-    private func run(_ name: String, _ args: [String: Any]) -> ToolResult {
+    private func run(_ name: String, _ args: [String: Any], _ note: CallNote) -> ToolResult {
         switch name {
         case "observe": return observe(args)
-        case "click": return click(args)
+        case "click": return click(args, note)
+        case "type": return type(args, note)
+        case "key": return key(args, note)
+        case "scroll": return scroll(args, note)
+        case "app": return app(args, note)
+        case "ask": return ask(args, note)
         case "checkpoint":
             let note = args["note"] as? String ?? ""
             DispatchQueue.main.async { self.onCheckpoint?(note) }
@@ -121,7 +184,7 @@ final class ToolRouter: ToolProvider, @unchecked Sendable {
     // MARK: observe
 
     private func observe(_ args: [String: Any]) -> ToolResult {
-        guard let target = target() else { return .error(ToolError("no app is in front; nothing to observe")) }
+        guard let target = currentTarget() else { return .error(ToolError("no app is in front; nothing to observe")) }
         let snap: Perception.Snapshot
         do { snap = try Perception.snapshot(target, maxElements: args["max_elements"] as? Int ?? 150) }
         catch { return .error(Self.describe(error)) }
@@ -190,35 +253,6 @@ final class ToolRouter: ToolProvider, @unchecked Sendable {
             }
         }
         return .json([tool == "move" ? "moved_to" : "highlighted": Self.frame(rect)])
-    }
-
-    // MARK: click
-
-    private func click(_ args: [String: Any]) -> ToolResult {
-        let id = args["element_id"] as? String ?? ""
-        guard let target = registry.target else { return .error(ToolError("observe first")) }
-        guard let bundle = target.app?.bundleIdentifier, Self.phase0Apps.contains(bundle) else {
-            return .error(ToolError("denied: this build only acts in Pill's test window and TextEdit"))
-        }
-        let el: (info: ElementInfo, ref: AXUIElement)
-        switch registry.resolve(id) {
-        case .failure(let e): return .error(e)
-        case .success(let r): el = r
-        }
-        guard el.info.enabled else { return .error(ToolError("element \(id) is disabled")) }
-        guard el.info.actions.contains("AXPress") else {
-            return .error(ToolError("element \(id) can't be pressed through Accessibility; pointer clicks come in a later build"))
-        }
-        let before = try? Perception.snapshot(target, maxElements: 300)
-        let err = AXUIElementPerformAction(el.ref, kAXPressAction as CFString)
-        let after = Self.settled(target)
-        let changed = Self.changes(before, after)
-        // Apps often report a failure for a press that worked (Pill's own windows always do),
-        // so what the window did decides, not the error code.
-        if err != .success && changed["any"] as? Bool != true {
-            return .error(ToolError("pressing \(id) failed (AX error \(err.rawValue)) and nothing changed"))
-        }
-        return .json(["clicked": id, "method": "AXPress", "changed": changed])
     }
 
     // MARK: Verification

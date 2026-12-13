@@ -144,3 +144,35 @@ Cut order if scope must shrink: OCR → drag → window management → always-al
 - `RealInputMonitor`: listen-only tap, only during a task; ignores events tagged `0x50494C4C`; ⌃⌥⌘. stops a task.
 - Verified: 26 unit tests; `--agenttest` cursor checks (on target, both displays, capture checks: shows in user captures only when allowed, 0 orange pixels in what Claude gets); live `/point` in the test window and TextEdit (picked the right element, pressed nothing); the pill-level run; all older self-tests.
 - Not verified: mixed-scale displays live (both of this Mac's displays are 2x; covered by unit tests only); idle CPU not formally measured (overlays are closed after the fade, so nothing is drawing); Finder and Safari are the user's manual checks.
+
+## Phase 2 results
+
+- `/do <task>`: Claude acts in the app in front (or one it opens), with every action through `Policy.evaluate` in code.
+- **Policy:**
+  - **Denied:**
+    - password managers, Keychain, Disk Utility, terminals, macOS system and permission prompts, security panes in Settings;
+    - secure fields, secret-looking fields, card numbers, secure input, a locked screen;
+    - CAPTCHA, Force Quit.
+  - **Asks every time, never always-allowed:** destructive or payment labels, pointer clicks, quitting apps, ⌘Q-type shortcuts.
+  - **Asks once per app per task (⌥↩ can always-allow):** the first action in an app, bringing an app forward, opening or hiding apps, ⌘W.
+  - **Silent:** scrolls, and everything else in an app you've okayed.
+- **Executor:**
+  - `click`: AXPress first; the pointer fallback asks, refuses if another window covers the spot, waits for you to be idle, then restores the pointer.
+  - `type`: AX insert, or key events to the app's process; neither needs focus.
+  - `key`: plain keys go to the app's process. ⌘A uses AX select-all. Other ⌘/⌃/⌥ shortcuts ask to bring the app forward, because background apps ignore them.
+  - `scroll`: the scroll bar's AX value.
+  - `app`: launch, activate, hide, quit.
+  - Also `ask`, `wait`, `checkpoint`.
+- **Pill UI:**
+  - an amber approval row (↩ allow, ⎋ deny, ⌥↩ always here; no clicking, since the pill passes clicks through);
+  - Claude's questions;
+  - Esc stops a task and keeps the pill open;
+  - new commands `/stop`, `/allow`, `/grant`, `/log`; `/status` rows.
+- **Audit log:** `audit.jsonl`, mode 0600, one line per call (task, step, tool, target, risk, decision, approver, result, ms). Typed text is recorded by length only.
+- **Findings:**
+
+  | Question | Result |
+  | --- | --- |
+  | Text into a background app | AX insert and key events to its process both work; the front app doesn't change. |
+  | ⌘-shortcuts into a background app | Key events to the process are dropped; pressing the menu item through AX returns success and does nothing. They need the app in front, so Pill asks. |
+  | Accessibility "raise" on Pill's own window, from Pill | Kills the process. Pill uses AppKit for its own test window. |

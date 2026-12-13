@@ -53,6 +53,12 @@ final class AppState: ObservableObject {
     var onAgentTask: ((AgentMode, String) -> Bool)?
     /// Stops a running agent task (a new message, closing the pill).
     var onStopAgent: (() -> Void)?
+    /// Whether an agent task is running (Esc stops it instead of closing the pill).
+    var agentRunning: () -> Bool = { false }
+    /// What Claude is waiting on the user for, shown as a row in the pill.
+    @Published var prompt: AgentPrompt?
+    var onApprovalAnswer: ((Approval.Answer) -> Void)?
+    var onQuestionAnswer: ((String?) -> Void)?
     var onSettingsChanged: (() -> Void)?
 
     let claude = ClaudeRunner()
@@ -146,6 +152,7 @@ final class AppState: ObservableObject {
     /// Enter while the list is showing: commands with no message run straight away,
     /// /screen and /long become a tag so you can type your message.
     func submitOrComplete() {
+        if answerPrompt(enter: true) { return }
         guard chip == nil, let c = selectedHint else { submit(); return }
         let typed = input.trimmingCharacters(in: .whitespaces)
         if commands.contains(where: { typed == "/\($0.name)" }) && c.args.isEmpty {
@@ -340,13 +347,8 @@ final class AppState: ObservableObject {
             }
         }
 
-        if q == "/point" || q.hasPrefix("/point ") {
-            let rest = q.dropFirst("/point".count).trimmingCharacters(in: .whitespaces)
-            guard !rest.isEmpty else { error = "Ask what to point at, e.g. /point where do I export this?"; return }
-            guard isOnline else { error = "/point needs Claude, and you're offline."; return }
-            guard onAgentTask?(.point, rest) == true else { error = "Claude is already working on something."; return }
-            isLoading = true
-            footnote = "Pointing"
+        for (word, mode) in [("/point", AgentMode.point), ("/do", AgentMode.do)] where q == word || q.hasPrefix(word + " ") {
+            startAgent(mode, goal: q.dropFirst(word.count).trimmingCharacters(in: .whitespaces))
             return
         }
         if q == "/screen" || q.hasPrefix("/screen ") {
@@ -448,28 +450,6 @@ final class AppState: ObservableObject {
         pendingQuestion = nil
         selectMessage()
         if isShown { prepare() }   // ready for the follow-up
-    }
-
-    // MARK: Agent tasks (/point)
-
-    /// The task's current step, shown as the answer line while it runs.
-    func agentStep(_ text: String) {
-        guard isLoading else { return }
-        answer = text
-    }
-
-    func agentDone(_ text: String, success: Bool) {
-        guard isLoading else { return }        // closed or replaced meanwhile
-        isLoading = false
-        if success {
-            answer = text
-            footnote = "Pointed by Claude"
-        } else {
-            answer = ""
-            footnote = nil
-            error = text
-        }
-        selectMessage()
     }
 
     /// Select the sent message so typing replaces it with a reply.

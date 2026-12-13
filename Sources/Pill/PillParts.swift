@@ -89,3 +89,52 @@ struct ThinkingDots: View {
         }
     }
 }
+
+// MARK: - Agent prompt (approval or question)
+
+/// "Claude wants to click “Export” in Keynote", why, and the keys. Amber, and it says so in words.
+struct AgentPromptRow: View {
+    let prompt: AgentPrompt
+    let width: CGFloat
+
+    static let titleFont = NSFont.systemFont(ofSize: 13, weight: .semibold)
+    static let smallFont = NSFont.systemFont(ofSize: 11)
+
+    var body: some View {
+        let amber = Color(red: 0.96, green: 0.72, blue: 0.32)
+        VStack(alignment: .leading, spacing: 4) {
+            switch prompt {
+            case .approval(let title, let reason, let risk, let alwaysable):
+                Text(title).font(.system(size: 13, weight: .semibold)).foregroundStyle(.white)
+                Text((risk == .high ? "Check this · " : "") + reason)
+                    .font(.system(size: 11)).foregroundStyle(Color.white.opacity(0.65))
+                Text("↩ Allow   ⎋ Deny" + (alwaysable ? "   ⌥↩ Always here" : ""))
+                    .font(.system(size: 11, weight: .medium)).foregroundStyle(amber)
+            case .question(let q):
+                Text("Claude asks: " + q).font(.system(size: 13, weight: .semibold)).foregroundStyle(.white)
+                Text("Type your answer · ↩ send · ⎋ skip")
+                    .font(.system(size: 11, weight: .medium)).foregroundStyle(amber)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(width: width - 20, alignment: .leading)
+        .padding(10)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(amber.opacity(0.14))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(amber.opacity(0.55), lineWidth: 1))
+        )
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(Text("Claude needs your answer"))
+    }
+
+    /// Width the row would like, so the pill grows to fit it.
+    static func idealWidth(_ p: AgentPrompt) -> CGFloat {
+        switch p {
+        case .approval(let title, let reason, _, _):
+            max(Metrics.width(title, font: titleFont), Metrics.width(reason, font: smallFont) + 70, 230) + 22
+        case .question(let q):
+            max(Metrics.width("Claude asks: " + q, font: titleFont), 230) + 22
+        }
+    }
+}

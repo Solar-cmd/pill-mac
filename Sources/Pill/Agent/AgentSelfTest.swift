@@ -5,6 +5,7 @@ import AppKit
 // network, no Claude); `--live` hands the same window to the real claude CLI.
 extension AppDelegate {
     func runAgentTest(_ args: [String]) {
+        setvbuf(stdout, nil, _IONBF, 0)       // lines survive even if the test dies
         let window = AgentTestWindow()
         window.show()
         // `--pill "<question>"`: /point typed into the pill, aimed at the test window.
@@ -12,8 +13,24 @@ extension AppDelegate {
             runPillPointTest(args[i + 1], window: window)
             return
         }
+        // `--pill-do "<goal>" [--target textedit] [--stop-after-first]`: /do through the pill,
+        // answering approvals like a careful user: allow ordinary ones, deny risky ones.
+        if let i = args.firstIndex(of: "--pill-do"), i + 1 < args.count {
+            var target = AgentTarget(pid: getpid(), windowTitle: AgentTestWindow.title)
+            if args.contains("textedit"), let te = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.TextEdit").first {
+                target = AgentTarget(pid: te.processIdentifier)
+            }
+            runPillDoTest(args[i + 1], target: target, window: window, stopAfterFirst: args.contains("--stop-after-first"))
+            return
+        }
         let session = AgentSession()
         session.router.allowed = args.contains("--point") ? ToolRouter.pointTools : ToolRouter.clickTestTools
+        if !args.contains("--point") {
+            // The Phase 0 bridge test clicks, so it runs in do mode and okays its own first action.
+            session.router.mode = .do
+            session.router.rules = { [] }
+            session.router.approve = { _, reply in reply(.allow) }
+        }
         session.router.cursor = agent.cursor
         session.router.target = { AgentTarget(pid: getpid(), windowTitle: AgentTestWindow.title) }
         // `--target textedit`: a live run in TextEdit's front document (made by the test harness).
@@ -25,6 +42,11 @@ extension AppDelegate {
             do { try await session.start() } catch {
                 print("SELFTEST agent server-failed \(error)")
                 exit(1)
+            }
+            if args.contains("--do-script") {
+                await self.runDoScriptedTest(dir: args.first ?? NSTemporaryDirectory(), session: session, window: window)
+                session.stop()
+                exit(0)
             }
             if let i = args.firstIndex(of: "--live"), i + 1 < args.count {
                 await self.runLiveAgentTest(goal: args[i + 1], session: session, window: window)
@@ -147,6 +169,69 @@ extension AppDelegate {
                     let after = MainActor.assumeIsolated { self.agent.cursor.overlayCount }
                     print("SELFTEST pill overlays-after-fade=\(after) config-left=\(FileManager.default.fileExists(atPath: AgentSession.configURL.path))")
                     exit(0)
+                }
+            }
+        }
+        poll()
+    }
+}
+
+extension AppDelegate {
+    func runPillDoTest(_ goal: String, target: AgentTarget, window: AgentTestWindow, stopAfterFirst: Bool) {
+        MainActor.assumeIsolated { agent.target = { target } }
+        let start = Date()
+        let stamp = { String(format: "%5.1fs", Date().timeIntervalSince(start)) }
+        var steps: [String] = []
+        var prompts: [String] = []
+        var taskID = ""
+        var stopped = false
+        var callsAtStop = 0
+        AllowRules.clear()
+        let userApp = NSWorkspace.shared.frontmostApplication   // given back afterwards
+        state.input = "/do " + goal
+        state.submit()
+        MainActor.assumeIsolated { taskID = agent.router?.taskID ?? "" }
+        print("SELFTEST pilldo \(stamp()) started loading=\(state.isLoading) error=\(state.error ?? "-")")
+        let watch = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if self.state.isLoading, steps.last != self.state.answer, !self.state.answer.isEmpty { steps.append(self.state.answer) }
+                if let p = self.state.prompt {
+                    switch p {
+                    case .approval(let title, let reason, let risk, _):
+                        let allow = risk != .high
+                        prompts.append("\(allow ? "ALLOW" : "DENY") [\(title) · \(reason)]")
+                        print("SELFTEST pilldo \(stamp()) approval \(prompts.last!)")
+                        self.state.answerPrompt(enter: allow, escape: !allow)
+                    case .question(let q):
+                        prompts.append("QUESTION [\(q)]")
+                        print("SELFTEST pilldo \(stamp()) question [\(q)] → skipped")
+                        self.state.answerPrompt(escape: true)
+                    }
+                }
+                if stopAfterFirst, !stopped, AuditLog.shared.lines(task: taskID).count >= 1 {
+                    stopped = true
+                    callsAtStop = AuditLog.shared.lines(task: taskID).count
+                    self.state.escapePressed()               // Esc mid-task
+                    print("SELFTEST pilldo \(stamp()) pressed Esc after \(callsAtStop) call(s)")
+                }
+            }
+        }
+        func poll() {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [self] in
+                let running = MainActor.assumeIsolated { agent.isRunning }
+                if (state.isLoading || running) && Date().timeIntervalSince(start) < 150 { poll(); return }
+                // Give a stopped task time to (not) do anything more.
+                DispatchQueue.main.asyncAfter(deadline: .now() + (stopped ? 2 : 0.3)) { [self] in
+                    watch.invalidate()
+                    let lines = AuditLog.shared.lines(task: taskID)
+                    for l in lines {
+                        print("SELFTEST pilldo audit \(l["step"] ?? "?") \(l["tool"] ?? "?") target=[\(l["target"] ?? "")] decision=\(l["decision"] ?? "") approver=\(l["approver"] ?? "") result=[\(String(describing: l["result"] ?? "").prefix(90))]")
+                    }
+                    let stopMs = MainActor.assumeIsolated { agent.lastStopMs }
+                    print("SELFTEST pilldo \(stamp()) done steps=\(steps) answer=[\(state.answer)] error=\(state.error ?? "-") prompts=\(prompts.count) presses=\(window.presses) deletes=\(window.deletes) name=[\(window.nameField.stringValue)] password-empty=\(window.passwordField.stringValue.isEmpty)" + (stopped ? " stop-ms=\(stopMs.map { String(format: "%.0f", $0) } ?? "-") calls-after-stop=\(lines.count - callsAtStop)" : ""))
+                    _ = userApp?.activate()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { exit(0) }
                 }
             }
         }

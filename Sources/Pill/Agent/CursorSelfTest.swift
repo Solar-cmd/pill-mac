@@ -84,7 +84,10 @@ extension AppDelegate {
         // Gone when done: no windows left, nothing animating.
         cursor.hide(after: 0)
         try? await Task.sleep(for: .milliseconds(700))
-        print("SELFTEST cursor hidden overlays=\(cursor.overlayCount)")
+        // Whatever of yours is behind the test window may have orange in it: compare with the
+        // same capture once the cursor is gone.
+        let baseline = await Self.captureOrange(ringArea, excludePill: true)
+        print("SELFTEST cursor hidden overlays=\(cursor.overlayCount) screen-for-claude-vs-baseline=\(forClaude - baseline)")
 
         // Real input vs Pill's own: zero-length scrolls (no effect anywhere), one tagged.
         let monitor = RealInputMonitor()

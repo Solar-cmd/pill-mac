@@ -1,12 +1,21 @@
 import AppKit
 
-/// What a task may do. Phase 1 has `point` only: look and show, never act.
+/// What a task may do: `point` looks and shows; `do` acts, with every action through `Policy`.
 enum AgentMode: String {
     case point
+    case `do`
 
     var tools: Set<String> {
         switch self {
         case .point: ToolRouter.pointTools
+        case .do: ToolRouter.doTools
+        }
+    }
+
+    var policy: Policy.Mode {
+        switch self {
+        case .point: .point
+        case .do: .do
         }
     }
 
@@ -21,6 +30,18 @@ enum AgentMode: String {
             one to three words), then finish with the answer the user will read: one short sentence, \
             under 20 words, no need to say you highlighted it. Don't call move before highlight. If \
             nothing on screen answers it, skip highlight and say so in finish instead of guessing.
+            """
+        case .do:
+            """
+            Mode: do. Carry out the user's goal in the app that's in front (or one you open with \
+            the app tool). Pill checks every action against its safety rules and may ask the user; \
+            a denial is final: don't retry it or work around it, choose another way or finish. \
+            Prefer element IDs from observe; click by x,y only when there's no element (it moves the \
+            user's pointer and always needs their approval). To type, give the field's element_id \
+            (or click the field first). After each action read the changed summary; observe again \
+            only if you need new IDs. Use ask only when the goal is truly ambiguous. Never enter \
+            passwords, payment details or personal data the user didn't give you in the goal. \
+            Finish with one short sentence on what's now true on screen.
             """
         }
     }
@@ -42,6 +63,17 @@ final class AgentController {
     var target: () -> AgentTarget? = AgentTarget.frontmost
     var onStep: ((String) -> Void)?
     var onDone: ((_ summary: String, _ success: Bool) -> Void)?
+    /// Show an approval or a question in the pill; the reply closure is called once.
+    var onApproval: ((Approval, @escaping (Approval.Answer) -> Void) -> Void)?
+    var onQuestion: ((String, @escaping (String?) -> Void) -> Void)?
+    /// Clear whatever prompt the pill shows (answered elsewhere, timed out, or stopped).
+    var onPromptCleared: (() -> Void)?
+    private var pendingApproval: ((Approval.Answer) -> Void)?
+    private var pendingQuestion: ((String?) -> Void)?
+    private(set) var mode: AgentMode = .point
+    private(set) var router: ToolRouter?
+    /// How long the last stop took, from the call to the CLI having exited (self-test).
+    private(set) var lastStopMs: Double?
 
     /// Returns false if a task is already running (one at a time).
     @discardableResult
@@ -52,13 +84,44 @@ final class AgentController {
             return true
         }
         isRunning = true
+        self.mode = mode
         input.onPanic = { [weak self] in
             MainActor.assumeIsolated { self?.panic() }
         }
         input.start()
         let session = AgentSession()
         session.router.allowed = mode.tools
+        session.router.mode = mode.policy
         session.router.target = { target }
+        session.router.lastRealInput = { [input] in input.lastRealInput }
+        session.router.approve = { [weak self] approval, reply in
+            MainActor.assumeIsolated {
+                guard let self, self.isRunning else { reply(.stopped); return }
+                self.pendingApproval = reply
+                self.onApproval?(approval) { [weak self] answer in
+                    self?.pendingApproval = nil
+                    reply(answer)
+                }
+            }
+        }
+        session.router.askUser = { [weak self] question, reply in
+            MainActor.assumeIsolated {
+                guard let self, self.isRunning else { reply(nil); return }
+                self.pendingQuestion = reply
+                self.onQuestion?(question) { [weak self] answer in
+                    self?.pendingQuestion = nil
+                    reply(answer)
+                }
+            }
+        }
+        session.router.onPromptExpired = { [weak self] in
+            MainActor.assumeIsolated {
+                self?.pendingApproval = nil
+                self?.pendingQuestion = nil
+                self?.onPromptCleared?()
+            }
+        }
+        router = session.router
         session.router.cursor = cursor
         session.router.onCall = { [weak self] tool, args, result in
             DispatchQueue.main.async { self?.describe(tool, args, result, app: target.app?.localizedName) }
@@ -97,6 +160,11 @@ final class AgentController {
         return true
     }
 
+    /// Answers the approval the pill shows.
+    func answerApproval(_ a: Approval.Answer) { pendingApproval?(a) }
+    /// Answers Claude's question (nil skips it).
+    func answerQuestion(_ text: String?) { pendingQuestion?(text) }
+
     /// Ends the task now: the CLI is terminated and the cursor disappears.
     func stop() {
         guard isRunning else { return }
@@ -120,11 +188,22 @@ final class AgentController {
     }
 
     private func tearDown() {
+        let started = Date()
+        router?.cancel()                    // no more events, approvals or questions
+        pendingApproval?(.stopped)
+        pendingQuestion?(nil)
+        pendingApproval = nil
+        pendingQuestion = nil
+        onPromptCleared?()
         input.stop()
-        runner?.stop()
+        runner?.stop { [weak self] in
+            let ms = Date().timeIntervalSince(started) * 1000
+            DispatchQueue.main.async { self?.lastStopMs = ms }
+        }
         runner = nil
         session?.stop()
         session = nil
+        router = nil
         isRunning = false
     }
 
@@ -136,6 +215,13 @@ final class AgentController {
         case "highlight", "move":
             if let label = args["label"] as? String, !label.isEmpty { onStep?("Pointing at “\(label)”") }
             else { onStep?("Pointing…") }
+        case "click": onStep?("Clicked")
+        case "type":
+            let t = args["text"] as? String ?? ""
+            onStep?("Typed “\(t.count > 30 ? t.prefix(30) + "…" : t)”")
+        case "key": onStep?("Pressed \(args["combo"] as? String ?? "a key")")
+        case "scroll": onStep?("Scrolled \(args["direction"] as? String ?? "")")
+        case "app": onStep?("\((args["action"] as? String ?? "").capitalized) \(args["name"] as? String ?? args["bundle_id"] as? String ?? "")")
         default: break
         }
     }

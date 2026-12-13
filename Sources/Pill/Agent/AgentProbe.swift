@@ -10,6 +10,7 @@ extension AppDelegate {
             switch kind {
             case "pointer": await self.probePointer()
             case "pointer-textedit": await self.probePointerTextEdit()
+            case "keys-textedit": await self.probeKeysTextEdit()
             case "observe-textedit":
                 guard let te = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.TextEdit").first else { exit(1) }
                 let snap = await Task.detached { try? Perception.snapshot(AgentTarget(pid: te.processIdentifier), maxElements: 60) }.value
@@ -195,4 +196,64 @@ private final class FirstMouseButton: NSButton {
     var onPress: (() -> Void)?
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func mouseDown(with event: NSEvent) { onPress?() }
+}
+
+
+extension AppDelegate {
+    /// Can text reach TextEdit while it's in the background? Tries an Accessibility insert,
+    /// then key events posted to its process. Reads the document after each.
+    @MainActor
+    func probeKeysTextEdit() async {
+        guard let te = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.TextEdit").first else {
+            print("PROBE keys no-textedit"); exit(1)
+        }
+        let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "-"
+        let app = AXUIElementCreateApplication(te.processIdentifier)
+        func textArea() -> AXUIElement? {
+            guard let win = try? Perception.window(of: AgentTarget(pid: te.processIdentifier)) else { return nil }
+            var queue = [win]
+            while !queue.isEmpty {
+                let e = queue.removeFirst()
+                if Perception.attr(e, kAXRoleAttribute) as? String == "AXTextArea" { return e }
+                queue += (Perception.attr(e, kAXChildrenAttribute) as? [AXUIElement]) ?? []
+            }
+            return nil
+        }
+        func value() -> String { textArea().flatMap { Perception.attr($0, kAXValueAttribute) as? String } ?? "-" }
+        guard let area = textArea() else { print("PROBE keys no-text-area"); exit(1) }
+        _ = app
+        var settable: DarwinBoolean = false
+        AXUIElementIsAttributeSettable(area, kAXSelectedTextAttribute as CFString, &settable)
+        let ax = AXUIElementSetAttributeValue(area, kAXSelectedTextAttribute as CFString, "ax-insert " as CFString)
+        try? await Task.sleep(for: .milliseconds(200))
+        print("PROBE keys ax selected-text settable=\(settable.boolValue) err=\(ax.rawValue) value=[\(value())]")
+
+        let source = CGEventSource(stateID: .privateState)
+        for ch in "pid-keys" {
+            var units = Array(String(ch).utf16)
+            for down in [true, false] {
+                guard let e = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down) else { continue }
+                e.keyboardSetUnicodeString(stringLength: units.count, unicodeString: &units)
+                PillEvent.tagged(e).postToPid(te.processIdentifier)
+            }
+            try? await Task.sleep(for: .milliseconds(15))
+        }
+        try? await Task.sleep(for: .milliseconds(300))
+        print("PROBE keys pid value=[\(value())] front-before=\(front) front-after=\(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "-")")
+        func selection() -> String {
+            guard let a = textArea(), let v = Perception.attr(a, kAXSelectedTextRangeAttribute) else { return "-" }
+            var r = CFRange()
+            AXValueGetValue(v as! AXValue, .cfRange, &r)
+            return "\(r.location)+\(r.length)"
+        }
+        print("PROBE keys selection-before=\(selection())")
+        for down in [true, false] {
+            guard let e = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down) else { continue }   // kVK_ANSI_A
+            e.flags = .maskCommand
+            PillEvent.tagged(e).postToPid(te.processIdentifier)
+        }
+        try? await Task.sleep(for: .milliseconds(300))
+        print("PROBE keys cmd+a via pid selection=\(selection())")
+        exit(0)
+    }
 }

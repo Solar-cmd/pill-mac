@@ -20,11 +20,12 @@ struct PillView: View {
         let iw = chipW + Metrics.width(state.input, font: Metrics.inputFont) + 12   // room for the caret
         let aw = answerText.isEmpty ? 0 : Metrics.answerWidth(answerText)
         let hw = hintLines.map { Metrics.width($0, font: Metrics.hintFont) + 8 }.max() ?? 0
-        return min(max(iw, aw, hw, Metrics.minInner), Metrics.maxInner)
+        let pw = state.prompt.map(AgentPromptRow.idealWidth) ?? 0
+        return min(max(iw, aw, hw, pw, Metrics.minInner), Metrics.maxInner)
     }
 
     private func layoutKey(_ w: CGFloat, _ inputH: CGFloat) -> String {
-        "\(w)|\(inputH)|\(state.chip ?? "")|\(state.hintStart)|\(answerText.count)|\(state.isLoading)|\(state.commandHints.map(\.name))|\(state.footnote ?? "")|\(state.isComposingReply)|\(state.defaultableCommand != nil)"
+        "\(w)|\(inputH)|\(state.chip ?? "")|\(state.hintStart)|\(answerText.count)|\(state.isLoading)|\(state.commandHints.map(\.name))|\(state.footnote ?? "")|\(state.isComposingReply)|\(state.defaultableCommand != nil)|\(state.prompt.map { "\($0)" } ?? "")"
     }
 
     private var cornerAnchor: UnitPoint {
@@ -126,6 +127,11 @@ struct PillView: View {
                     answerLabel.frame(width: w, alignment: .leading)
                         .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .topLeading)))
                 }
+            }
+
+            if let prompt = state.prompt {
+                AgentPromptRow(prompt: prompt, width: w)
+                    .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .topLeading)))
             }
 
             let canScroll = !answerText.isEmpty && maxScroll > 1 && state.answerMaxScroll > 1

@@ -1,0 +1,125 @@
+import AppKit
+
+// `--agenttest <dir> --do-script`: the /do scenarios, played over real HTTP to Pill's tool
+// server in Pill's private test window. The test answers approvals itself.
+extension AppDelegate {
+    @MainActor
+    func runDoScriptedTest(dir: String, session: AgentSession, window: AgentTestWindow) async {
+        let router = session.router
+        let server = session.server!
+        let client = MCPTestClient(url: URL(string: server.url)!, token: server.token)
+        let log = AuditLog(url: URL(fileURLWithPath: dir).appendingPathComponent("audit-test.jsonl"))
+        log.clear()
+        router.audit = log
+        router.mode = .do
+        router.allowed = ToolRouter.doTools
+        router.cursor = agent.cursor
+        router.rules = { [] }                  // ignore your saved always-allow rules
+        var asked: [String] = []
+        var answer: Approval.Answer = .allow
+        var silent = false                     // don't answer at all (timeout test)
+        router.approve = { a, reply in
+            asked.append("\(a.risk.rawValue):\(a.action)")
+            if !silent { reply(answer) }
+        }
+        var expired = 0
+        router.onPromptExpired = { expired += 1 }
+        var calls = 0
+        router.onCall = { _, _, _ in calls += 1 }
+
+        func ids() async -> [String: String] {
+            let seen = await client.tool("observe", [:])
+            var out: [String: String] = [:]
+            for e in seen.json?["elements"] as? [[String: Any]] ?? [] {
+                let key = (e["title"] as? String) ?? (e["description"] as? String) ?? (e["subrole"] as? String) ?? (e["role"] as? String) ?? ""
+                if out[key] == nil, let id = e["id"] as? String { out[key] = id }
+            }
+            return out
+        }
+        var el = await ids()
+        let press = el["Press me"] ?? "-", delete = el["Delete Everything"] ?? "-"
+        let name = el["Name"] ?? el["TextField"] ?? "-", secure = el["SecureTextField"] ?? "-"
+        print("SELFTEST do tools=\(router.specs.map(\.name)) ids press=\(press) delete=\(delete) name=\(name) secure=\(secure)")
+
+        // 1. First action in a new app asks (medium); then the app is approved for the task.
+        let first = await client.tool("click", ["element_id": press])
+        let second = await client.tool("click", ["element_id": press])
+        print("SELFTEST do safe-click asked=\(asked) first-error=\(first.isError) second-error=\(second.isError) presses=\(window.presses)")
+        asked = []
+
+        // 2. Destructive label: asks (high) every time; denial leaves it untouched.
+        answer = .deny
+        let denied = await client.tool("click", ["element_id": delete])
+        print("SELFTEST do risky-deny asked=\(asked) error=[\(denied.text)] deletes=\(window.deletes)")
+        asked = []
+        answer = .always                       // "always" is refused for high risk: allows once
+        let allowed = await client.tool("click", ["element_id": delete])
+        print("SELFTEST do risky-allow asked=\(asked) error=\(allowed.isError) deletes=\(window.deletes)")
+        asked = []
+
+        // 3. Typing: a normal field works; the password field is refused with no keystrokes.
+        answer = .allow
+        el = await ids()
+        let typed = await client.tool("type", ["text": "Ada Lovelace", "element_id": el["Name"] ?? name])
+        print("SELFTEST do type error=\(typed.isError) method=\(typed.json?["method"] ?? "-") field=[\(window.nameField.stringValue)]")
+        let secret = await client.tool("type", ["text": "hunter2", "element_id": el["SecureTextField"] ?? secure])
+        print("SELFTEST do secure-type error=[\(secret.text)] field-empty=\(window.passwordField.stringValue.isEmpty) asked=\(asked)")
+
+        // 4. Keys: unknown combos are refused, never guessed.
+        let badKey = await client.tool("key", ["combo": "cmd+banana"])
+        let twoKeys = await client.tool("key", ["combo": "a+b"])
+        print("SELFTEST do key unknown=[\(badKey.text)] two=[\(twoKeys.isError)]")
+
+        // 5. No answer within the timeout counts as denied, and the prompt is cleared.
+        router.approvalTimeout = 1
+        silent = true
+        let t0 = Date()
+        let x = Int(window.frame.minX) + 5   // x,y click: pointer, so it always asks
+        let ty = Int(CoordinateSpace.current.topLeft(fromAppKit: CGPoint(x: 0, y: window.frame.maxY)).y) + 5
+        let timedOut = await client.tool("click", ["x": x, "y": ty])
+        print(String(format: "SELFTEST do timeout after=%.1fs", Date().timeIntervalSince(t0)) + " error=[\(timedOut.text)] expired=\(expired)")
+        silent = false
+        router.approvalTimeout = ToolRouter.defaultApprovalTimeout
+
+        // 6. Pointer fallback, approved: clicks Press me with the real pointer and puts it back.
+        el = await ids()
+        let pressFrame = await Self.frameOf(el["Press me"] ?? press, client: client)
+        let home = CGEvent(source: nil)?.location ?? .zero
+        let previous = NSWorkspace.shared.frontmostApplication
+        asked = []
+        let before = window.presses
+        let pointer = await client.tool("click", ["x": Int(pressFrame.midX), "y": Int(pressFrame.midY)])
+        let back = CGEvent(source: nil)?.location ?? .zero
+        print("SELFTEST do pointer asked=\(asked) error=\(pointer.isError) text=[\(pointer.isError ? pointer.text : "")] presses+\(window.presses - before) pointer-restored=\(pointer.json?["pointer_restored"] ?? "-")")
+        _ = previous?.activate()               // give the user's app its focus back
+
+        // 7. Stop: a pending approval is answered "stopped" at once; nothing runs afterwards.
+        silent = true
+        router.approvalTimeout = 10
+        let deleteID = el["Delete Everything"] ?? delete
+        async let pending = client.tool("click", ["element_id": deleteID])
+        try? await Task.sleep(for: .milliseconds(300))
+        let s0 = Date()
+        router.cancel()
+        let stopped = await pending
+        let stopMs = Date().timeIntervalSince(s0) * 1000
+        let after = await client.tool("click", ["element_id": el["Press me"] ?? press])
+        print(String(format: "SELFTEST do stop answered-in=%.0fms", stopMs) + " error=[\(stopped.text)] then=[\(after.text)] deletes=\(window.deletes)")
+
+        // 8. Audit: one line per tool call, typed text never written.
+        try? await Task.sleep(for: .milliseconds(200))
+        let lines = log.lines(task: router.taskID)
+        let raw = (try? String(contentsOf: log.url, encoding: .utf8)) ?? ""
+        let mode = (try? FileManager.default.attributesOfItem(atPath: log.url.path)[.posixPermissions] as? Int) ?? 0
+        let deciders = lines.compactMap { $0["approver"] as? String }.filter { $0 != "-" }
+        print("SELFTEST do audit lines=\(lines.count) calls=\(calls) mode=\(String(mode, radix: 8)) has-typed-text=\(raw.contains("Lovelace") || raw.contains("hunter2")) approvers=\(Set(deciders).sorted())")
+    }
+
+    @MainActor
+    static func frameOf(_ id: String, client: MCPTestClient) async -> CGRect {
+        let seen = await client.tool("observe", [:])
+        let e = (seen.json?["elements"] as? [[String: Any]] ?? []).first { $0["id"] as? String == id }
+        let f = e?["frame"] as? [Int] ?? [0, 0, 0, 0]
+        return CGRect(x: f[0], y: f[1], width: f[2], height: f[3])
+    }
+}

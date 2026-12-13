@@ -1,0 +1,188 @@
+import Foundation
+
+/// Decides, in code, whether an action Claude asks for may run. Claude proposes; Pill disposes:
+/// nothing the model says changes these rules. Pure (no AppKit state), so it's unit-tested.
+enum Policy {
+    enum Mode: String { case point, `do`, go }
+
+    enum Kind: String {
+        case click, type, key, scroll
+        case pointerClick = "pointer_click"   // a click that has to move the user's pointer
+        case appActivate = "app_activate", appLaunch = "app_launch", appQuit = "app_quit", appHide = "app_hide"
+    }
+
+    enum Risk: String { case low, medium, high }
+
+    enum Decision: Equatable {
+        case allow
+        /// Needs the user. `alwaysable`: the user may allow this kind of action here from now on.
+        case ask(reason: String, risk: Risk, alwaysable: Bool)
+        case deny(String)
+    }
+
+    /// The element an action is aimed at, as Accessibility describes it.
+    struct Element: Equatable {
+        var role = ""
+        var subrole = ""
+        var label = ""
+        var isSecure = false
+    }
+
+    struct Request {
+        var kind: Kind
+        var bundleID: String
+        var appName: String
+        var windowTitle: String = ""
+        var element: Element?
+        var text: String?
+        var combo: String?
+
+        /// What an always-allow rule for this request remembers: app, kind, and target.
+        var ruleKey: String { "\(bundleID)|\(kind.rawValue)|\(combo.map(Policy.normalize) ?? element?.label.lowercased() ?? "*")" }
+        var appRuleKey: String { "\(bundleID)|any|*" }
+    }
+
+    struct Context {
+        var mode: Mode = .do
+        /// Apps the user has okayed during this task.
+        var approvedApps: Set<String> = []
+        var secureInput = false
+        var screenLocked = false
+        /// Saved "always allow" rules (Request.ruleKey / appRuleKey values).
+        var rules: Set<String> = []
+    }
+
+    // MARK: Lists
+
+    /// Never touched, whatever the user approves.
+    static let deniedApps: [String: String] = [
+        "com.apple.keychainaccess": "Keychain Access",
+        "com.apple.Passwords": "Passwords",
+        "com.1password.1password": "1Password", "com.agilebits.onepassword7": "1Password",
+        "com.bitwarden.desktop": "Bitwarden", "com.lastpass.LastPass": "LastPass",
+        "com.dashlane.dashlanephonefinal": "Dashlane", "in.sinew.Enpass-Desktop": "Enpass",
+        "com.apple.DiskUtility": "Disk Utility",
+        "com.apple.Terminal": "Terminal", "com.googlecode.iterm2": "iTerm",
+        "dev.warp.Warp-Stable": "Warp", "com.mitchellh.ghostty": "Ghostty", "net.kovidgoyal.kitty": "kitty",
+        "co.zeit.hyper": "Hyper", "com.github.wez.wezterm": "WezTerm",
+        "com.apple.SecurityAgent": "a macOS password prompt",
+        "com.apple.UserNotificationCenter": "a macOS system prompt",
+        "com.apple.coreservices.uiagent": "a macOS system prompt",
+        "com.apple.universalaccessAuthWarn": "a macOS permission prompt",
+        "com.apple.accessibility.universalAccessAuthWarn": "a macOS permission prompt",
+    ]
+    static let settingsBundles: Set<String> = ["com.apple.systempreferences", "com.apple.Settings"]
+    static let sensitiveSettings = #"privacy|security|password|touch id|login|users|lock screen|keychain|passkey|apple account|apple id|filevault|firewall"#
+
+    /// Labels that do something hard to undo, or spend money. Ask every time; never always-allowed.
+    static let destructiveLabels = #"\b(delete|erase|format|reset|uninstall|empty trash|empty bin|move to trash|move to bin|remove|discard|don.t save|overwrite|replace|buy|purchase|pay|checkout|check out|place order|subscribe|transfer|send money|send|revoke|sign out|log out|allow access|allow)\b"#
+    /// Never, approved or not.
+    static let forbiddenLabels = #"captcha|i.m not a robot|force quit"#
+    /// Fields that take secrets.
+    static let secretFields = #"password|passcode|passphrase|\bpin\b|credit card|card number|cvv|cvc|security code|social security|\bssn\b|one-time code|verification code|2fa|otp"#
+
+    /// Shortcuts that close or quit things.
+    static let riskyCombos: [String: (String, Risk)] = [
+        "cmd+q": ("quits the app", .high),
+        "cmd+option+q": ("quits the app", .high),
+        "cmd+w": ("closes a window", .medium),
+        "cmd+option+w": ("closes every window", .high),
+        "cmd+delete": ("moves items to the Trash", .high),
+        "cmd+shift+delete": ("empties the Trash", .high),
+        "cmd+option+shift+delete": ("empties the Trash", .high),
+        "cmd+option+escape": ("opens Force Quit", .high),
+        "cmd+shift+q": ("logs you out", .high),
+        "cmd+ctrl+q": ("locks the screen", .high),
+    ]
+
+    // MARK: Evaluate
+
+    static func evaluate(_ r: Request, _ c: Context) -> Decision {
+        if c.mode == .point { return .deny("point mode can only look and point") }
+        if c.screenLocked { return .deny("the screen is locked") }
+        if let name = deniedApps[r.bundleID] { return .deny("Pill never acts in \(name)") }
+        if settingsBundles.contains(r.bundleID), matches(r.windowTitle, sensitiveSettings) {
+            return .deny("Pill never changes security or privacy settings")
+        }
+
+        let el = r.element
+        let label = el?.label ?? ""
+        if matches(label, forbiddenLabels) { return .deny("Pill never does that (“\(label)”)") }
+
+        switch r.kind {
+        case .type, .key:
+            if c.secureInput { return .deny("secure input is on (a password field is active); typing refused") }
+            if el?.isSecure == true || matches(label, secretFields) {
+                return .deny("that's a password or secret field; Pill never types there")
+            }
+            if let t = r.text, looksLikeCardNumber(t) { return .deny("that looks like a card number; Pill never types those") }
+        default:
+            if el?.isSecure == true { return .deny("that's a password field; Pill never acts on it") }
+        }
+
+        // Always ask, every time.
+        if r.kind == .pointerClick {
+            return .ask(reason: "this will bring \(r.appName) forward and move your pointer, then put it back", risk: .high, alwaysable: false)
+        }
+        if r.kind == .appQuit { return .ask(reason: "quits \(r.appName)", risk: .high, alwaysable: false) }
+        if r.kind == .click, isDestructive(el) {
+            return .ask(reason: "“\(label)” may be hard to undo", risk: .high, alwaysable: false)
+        }
+        if r.kind == .key, let combo = r.combo.map(normalize), let (what, risk) = riskyCombos[combo] {
+            if risk == .medium, c.rules.contains(r.ruleKey) { return .allow }
+            return .ask(reason: "\(combo) \(what)", risk: risk, alwaysable: risk == .medium)
+        }
+
+        // Ask unless the user has okayed it before.
+        let mediumAsk: (String) -> Decision = { reason in
+            if c.rules.contains(r.ruleKey) { return .allow }
+            return .ask(reason: reason, risk: .medium, alwaysable: true)
+        }
+        switch r.kind {
+        case .appActivate: return mediumAsk("brings \(r.appName) to the front")
+        case .appLaunch: return mediumAsk("opens \(r.appName)")
+        case .appHide: return mediumAsk("hides \(r.appName)")
+        default: break
+        }
+        if r.kind == .scroll { return .allow }     // harmless anywhere that isn't denied
+        if !c.approvedApps.contains(r.bundleID) && !c.rules.contains(r.appRuleKey) && !c.rules.contains(r.ruleKey) {
+            return .ask(reason: "first action in \(r.appName) this task", risk: .medium, alwaysable: true)
+        }
+        return .allow
+    }
+
+    /// Destructive by label. Opening a menu ("Format", "Edit") is harmless; its items aren't.
+    static func isDestructive(_ el: Element?) -> Bool {
+        guard let el, el.role != "AXMenuBarItem" else { return false }
+        return matches(el.label, destructiveLabels)
+    }
+
+    static func normalize(_ combo: String) -> String {
+        let parts = combo.lowercased().split(separator: "+").map(String.init)
+        let aliases = ["command": "cmd", "⌘": "cmd", "opt": "option", "alt": "option", "⌥": "option",
+                       "control": "ctrl", "⌃": "ctrl", "⇧": "shift", "backspace": "delete"]
+        let mapped = parts.map { aliases[$0] ?? $0 }
+        let order = ["cmd", "ctrl", "option", "shift"]
+        let mods = order.filter { mapped.contains($0) }
+        let keys = mapped.filter { !order.contains($0) }
+        return (mods + keys).joined(separator: "+")
+    }
+
+    static func looksLikeCardNumber(_ text: String) -> Bool {
+        let digits = text.filter(\.isNumber)
+        let other = text.filter { !$0.isNumber && $0 != " " && $0 != "-" }
+        guard other.isEmpty, (13...19).contains(digits.count) else { return false }
+        // Luhn check, so a long order number doesn't count.
+        var sum = 0
+        for (i, ch) in digits.reversed().enumerated() {
+            var d = ch.wholeNumberValue ?? 0
+            if i % 2 == 1 { d *= 2; if d > 9 { d -= 9 } }
+            sum += d
+        }
+        return sum % 10 == 0
+    }
+
+    static func matches(_ s: String, _ pattern: String) -> Bool {
+        s.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+}

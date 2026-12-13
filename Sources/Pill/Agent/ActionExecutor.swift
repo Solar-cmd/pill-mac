@@ -1,0 +1,692 @@
+import AppKit
+import ApplicationServices
+import Carbon.HIToolbox
+
+/// An approval the pill shows: "Claude wants to click “Export” in Keynote".
+struct Approval {
+    enum Answer { case allow, always, deny, timeout, stopped }
+
+    let action: String        // "click “Export”"
+    let appName: String
+    let reason: String
+    let risk: Policy.Risk
+    let alwaysable: Bool
+
+    var title: String { "Claude wants to \(action) in \(appName)" }
+}
+
+/// Saved "always allow" rules (UserDefaults). `/allow` lists and revokes them.
+enum AllowRules {
+    private static let key = "agentAllowRules"
+    static var all: Set<String> { Set(UserDefaults.standard.stringArray(forKey: key) ?? []) }
+    static func add(_ rule: String) { UserDefaults.standard.set(Array(all.union([rule])).sorted(), forKey: key) }
+    static func remove(_ rule: String) { UserDefaults.standard.set(Array(all.subtracting([rule])).sorted(), forKey: key) }
+    static func clear() { UserDefaults.standard.removeObject(forKey: key) }
+
+    /// "Any action in TextEdit", "type in TextEdit (“Name”)".
+    static func describe(_ rule: String) -> String {
+        let p = rule.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+        guard p.count == 3 else { return rule }
+        let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: p[0])
+            .map { FileManager.default.displayName(atPath: $0.path).replacingOccurrences(of: ".app", with: "") } ?? p[0]
+        if p[1] == "any" { return "Any action in \(app)" }
+        let kind = p[1].replacingOccurrences(of: "app_", with: "").replacingOccurrences(of: "_", with: " ")
+        return p[2] == "*" ? "\(kind) in \(app)" : "\(kind) “\(p[2])” in \(app)"
+    }
+}
+
+/// What one tool call decided, for the audit log.
+final class CallNote: @unchecked Sendable {
+    var target = ""
+    var risk = ""
+    var decision = "allow"
+    var approver = "policy"
+    var extra: [String: Any] = [:]
+}
+
+// The action tools. They run one at a time on the router's mutation queue, so they can wait
+// (for an approval, for the screen to settle) without holding up anything else.
+extension ToolRouter {
+    static let defaultApprovalTimeout: TimeInterval = 25
+    static let askTimeout: TimeInterval = 55
+
+    // MARK: Task state
+
+    var isCancelled: Bool { lock.lock(); defer { lock.unlock() }; return _cancelled }
+
+    /// Stop: no further events, approvals or questions.
+    func cancel() {
+        lock.lock()
+        _cancelled = true
+        let wake = _wake
+        _wake = nil
+        lock.unlock()
+        wake?()                       // an approval or question that's waiting ends now
+    }
+
+    /// Registers how to wake the current wait on Stop; returns false if already stopped.
+    private func onStop(_ wake: (() -> Void)?) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        _wake = wake
+        return !_cancelled
+    }
+
+    func nextStep() -> Int { lock.lock(); defer { lock.unlock() }; _step += 1; return _step }
+
+    var approvedApps: Set<String> {
+        get { lock.lock(); defer { lock.unlock() }; return _approvedApps }
+        set { lock.lock(); _approvedApps = newValue; lock.unlock() }
+    }
+
+    /// The app tools act in: the one in front when the task started, or the one `app` switched to.
+    func currentTarget() -> AgentTarget? {
+        lock.lock(); let r = _retarget; lock.unlock()
+        return r ?? target()
+    }
+
+    func retarget(_ t: AgentTarget) { lock.lock(); _retarget = t; lock.unlock() }
+
+    // MARK: Policy gate
+
+    /// Runs the policy, asking the user when it says so. Returns an error to send Claude, or nil to go ahead.
+    func gate(_ r: Policy.Request, action: String, note: CallNote) -> ToolError? {
+        if isCancelled { return ToolError("the task was stopped") }
+        note.target = [r.appName, r.element.map { "\($0.role.replacingOccurrences(of: "AX", with: "")) “\($0.label)”" }, r.combo]
+            .compactMap { $0 }.joined(separator: " · ")
+        let rules = self.rules()
+        let context = Policy.Context(mode: mode, approvedApps: approvedApps, secureInput: IsSecureEventInputEnabled(),
+                                     screenLocked: Self.screenLocked(), rules: rules)
+        switch Policy.evaluate(r, context) {
+        case .allow:
+            note.decision = "allow"
+            note.approver = rules.contains(r.ruleKey) || rules.contains(r.appRuleKey) ? "rule" : "policy"
+            return nil
+        case .deny(let why):
+            note.decision = "deny"
+            return ToolError("denied by policy: \(why)")
+        case .ask(let reason, let risk, let alwaysable):
+            note.decision = "ask"
+            note.risk = risk.rawValue
+            setCursor(.waiting)
+            let answer = waitForApproval(Approval(action: action, appName: r.appName, reason: reason, risk: risk, alwaysable: alwaysable))
+            setCursor(.idle)
+            switch answer {
+            case .allow, .always:
+                note.approver = answer == .always ? "user-always" : "user"
+                approvedApps.insert(r.bundleID)
+                if answer == .always, alwaysable {
+                    AllowRules.add(reason.hasPrefix("first action") ? r.appRuleKey : r.ruleKey)
+                }
+                return nil
+            case .deny:
+                note.approver = "user"
+                return ToolError("denied by user (\(reason)); don't retry this, choose another way or finish")
+            case .timeout:
+                note.approver = "timeout"
+                return ToolError("the user didn't answer within \(Int(approvalTimeout)) s, so it was denied")
+            case .stopped:
+                note.approver = "stopped"
+                return ToolError("the task was stopped")
+            }
+        }
+    }
+
+    private func waitForApproval(_ a: Approval) -> Approval.Answer {
+        guard let approve else { return .deny }
+        let sem = DispatchSemaphore(value: 0)
+        let box = Box<Approval.Answer>(.timeout)
+        guard onStop({ if box.setOnce(.stopped) { sem.signal() } }) else { return .stopped }
+        defer { _ = onStop(nil) }
+        DispatchQueue.main.async {
+            approve(a) { answer in
+                if box.setOnce(answer) { sem.signal() }
+            }
+        }
+        if sem.wait(timeout: .now() + approvalTimeout) == .timedOut {
+            _ = box.setOnce(.timeout)
+            DispatchQueue.main.async { self.onPromptExpired?() }
+        }
+        return isCancelled ? .stopped : box.value
+    }
+
+    static func screenLocked() -> Bool {
+        guard let d = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
+        return (d["CGSSessionScreenIsLocked"] as? Bool) == true || (d["CGSSessionScreenIsLocked"] as? Int) == 1
+    }
+
+    // MARK: click
+
+    func click(_ args: [String: Any], _ note: CallNote) -> ToolResult {
+        let count = args["count"] as? Int ?? 1
+        switch Self.aim(args, wantsRect: false) {
+        case .failure(let e): return .error(e)
+        case .success(.point(let p)):
+            guard let t = currentTarget(), let app = t.app else { return .error(ToolError("no app to click in")) }
+            let req = Policy.Request(kind: .pointerClick, bundleID: app.bundleIdentifier ?? "", appName: app.localizedName ?? "the app")
+            if let e = gate(req, action: "click at \(Int(p.x)), \(Int(p.y)) with your pointer", note: note) { return .error(e) }
+            return pointerClick(at: p, count: count, target: t, note: note)
+        case .success(.element(let id)):
+            guard let t = registry.target, let app = t.app else { return .error(ToolError("observe first")) }
+            let el: (info: ElementInfo, ref: AXUIElement)
+            switch registry.resolve(id) {
+            case .failure(let e): return .error(e)
+            case .success(let r): el = r
+            }
+            guard el.info.enabled else { return .error(ToolError("element \(id) is disabled")) }
+            let facts = Self.facts(el.info)
+            let name = app.localizedName ?? "the app"
+            let req = Policy.Request(kind: .click, bundleID: app.bundleIdentifier ?? "", appName: name,
+                                     windowTitle: registry.windowTitle, element: facts)
+            if let e = gate(req, action: "click “\(facts.label.isEmpty ? id : facts.label)”", note: note) { return .error(e) }
+            let center = CGPoint(x: el.info.frame.midX, y: el.info.frame.midY)
+            showAction(at: center)
+
+            let canPress = el.info.actions.contains("AXPress") && count == 1
+            if canPress {
+                let before = try? Perception.snapshot(t, maxElements: 300)
+                if isCancelled { return .error(ToolError("the task was stopped")) }
+                let err = AXUIElementPerformAction(el.ref, kAXPressAction as CFString)
+                let changed = Self.changes(before, Self.settled(t))
+                // Apps often report a failure for a press that worked (Pill's own windows always
+                // do), so what the window did decides, not the error code.
+                if err == .success || changed["any"] as? Bool == true {
+                    note.extra["method"] = "AXPress"
+                    return .json(["clicked": id, "method": "AXPress", "changed": changed])
+                }
+            }
+            // Accessibility can't do it: a real click, which moves the pointer, so ask first.
+            let pr = Policy.Request(kind: .pointerClick, bundleID: req.bundleID, appName: name, windowTitle: req.windowTitle, element: facts)
+            if let e = gate(pr, action: "click “\(facts.label.isEmpty ? id : facts.label)” with your pointer", note: note) {
+                return .error(ToolError(canPress ? "pressing \(id) changed nothing, and \(e.message)" : e.message))
+            }
+            return pointerClick(at: center, count: count, target: t, note: note)
+        case .success(.rect): return .error(ToolError("give element_id, or x and y"))
+        }
+    }
+
+    /// Brings the app forward, waits for the user to be idle, clicks with tagged events, and
+    /// puts the pointer back where it was. Only after the user approved it.
+    private func pointerClick(at p: CGPoint, count: Int, target t: AgentTarget, note: CallNote) -> ToolResult {
+        guard let app = t.app else { return .error(ToolError("the app is no longer running")) }
+        note.extra["method"] = "pointer"
+        let before = try? Perception.snapshot(t, maxElements: 300)
+        bringForward(t)
+        guard waitForIdle() else { return .error(ToolError("the user kept using the mouse or keyboard; click not done")) }
+        if isCancelled { return .error(ToolError("the task was stopped")) }
+        // Only ever click the app that was approved: if another window covers that spot, don't.
+        guard Self.windowOwner(at: p) == t.pid else {
+            return .error(ToolError("another window covers that spot, so Pill didn't click; observe again"))
+        }
+        showAction(at: p)
+        let home = CGEvent(source: nil)?.location ?? p
+        let src = CGEventSource(stateID: .privateState)
+        func post(_ type: CGEventType, _ at: CGPoint, clicks: Int = 1) {
+            guard !isCancelled || type == .mouseMoved,
+                  let e = CGEvent(mouseEventSource: src, mouseType: type, mouseCursorPosition: at, mouseButton: .left) else { return }
+            e.setIntegerValueField(.mouseEventClickState, value: Int64(clicks))
+            PillEvent.tagged(e).post(tap: .cghidEventTap)
+        }
+        post(.mouseMoved, p)
+        Thread.sleep(forTimeInterval: 0.03)
+        for n in 1...count {
+            post(.leftMouseDown, p, clicks: n)
+            post(.leftMouseUp, p, clicks: n)
+            Thread.sleep(forTimeInterval: 0.04)
+        }
+        post(.mouseMoved, home)        // the user's pointer goes back where it was
+        Thread.sleep(forTimeInterval: 0.03)
+        let now = CGEvent(source: nil)?.location ?? .zero
+        let restored = hypot(now.x - home.x, now.y - home.y) < 1.5
+        note.extra["pointer_restored"] = restored
+        let changed = Self.changes(before, Self.settled(t))
+        return .json(["clicked": [Int(p.x), Int(p.y)], "method": "pointer", "pointer_restored": restored, "changed": changed])
+    }
+
+    /// Brings the approved app forward. macOS may decline a plain activate while you're busy
+    /// in another app, so it also raises the window through Accessibility.
+    func bringForward(_ t: AgentTarget) {
+        guard let app = t.app else { return }
+        if t.pid == getpid() {
+            // Pill's own test window: AppKit, not Accessibility calls into our own process.
+            DispatchQueue.main.sync {
+                NSApp.activate()
+                NSApp.windows.first { $0.title == (t.windowTitle ?? AgentTestWindow.title) }?.orderFrontRegardless()
+            }
+            Thread.sleep(forTimeInterval: 0.15)
+            return
+        }
+        DispatchQueue.main.sync { _ = app.activate() }
+        let isFront = { NSWorkspace.shared.frontmostApplication?.processIdentifier == t.pid }
+        var deadline = Date().addingTimeInterval(0.4)
+        while !isFront() && Date() < deadline { Thread.sleep(forTimeInterval: 0.03) }
+        if let win = try? Perception.window(of: t) {
+            AXUIElementPerformAction(win, kAXRaiseAction as CFString)
+        }
+        if !isFront() {
+            AXUIElementSetAttributeValue(AXUIElementCreateApplication(t.pid), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+            deadline = Date().addingTimeInterval(0.4)
+            while !isFront() && Date() < deadline { Thread.sleep(forTimeInterval: 0.03) }
+        }
+        Thread.sleep(forTimeInterval: 0.08)
+    }
+
+    /// The app whose window is frontmost at a global top-left point, skipping Pill's own
+    /// click-through overlays (Claude's cursor, the pill).
+    static func windowOwner(at p: CGPoint) -> pid_t? {
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        for w in list {
+            guard let pid = (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
+                  let b = w[kCGWindowBounds as String], let r = CGRect(dictionaryRepresentation: b as! CFDictionary),
+                  r.contains(p) else { continue }
+            let layer = (w[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0
+            let alpha = (w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1
+            if alpha < 0.05 || (pid == getpid() && layer > 0) { continue }
+            return pid
+        }
+        return nil
+    }
+
+    /// Synthetic input waits for ≥300 ms without real input (up to 3 s).
+    private func waitForIdle() -> Bool {
+        let deadline = Date().addingTimeInterval(3)
+        while Date() < deadline {
+            if isCancelled { return false }
+            guard let last = lastRealInput() else { return true }
+            if Date().timeIntervalSince(last) >= 0.3 { return true }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        return false
+    }
+
+    // MARK: type
+
+    func type(_ args: [String: Any], _ note: CallNote) -> ToolResult {
+        let text = (args["text"] as? String ?? "").replacingOccurrences(of: "\\n", with: "\n")
+        guard !text.isEmpty else { return .error(ToolError("nothing to type")) }
+        guard let t = currentTarget(), let app = t.app else { return .error(ToolError("no app to type in")) }
+        var field: AXUIElement
+        var info: ElementInfo?
+        if let id = args["element_id"] as? String {
+            switch registry.resolve(id) {
+            case .failure(let e): return .error(e)
+            case .success(let r): field = r.ref; info = r.info
+            }
+        } else {
+            let axApp = AXUIElementCreateApplication(t.pid)
+            guard let f = Perception.attr(axApp, kAXFocusedUIElementAttribute) else {
+                return .error(ToolError("nothing has focus in \(app.localizedName ?? "the app"); give element_id or click a field first"))
+            }
+            field = f as! AXUIElement
+            info = Perception.info(field)
+        }
+        let facts = info.map(Self.facts) ?? Policy.Element()
+        note.extra["text_chars"] = text.count
+        let req = Policy.Request(kind: .type, bundleID: app.bundleIdentifier ?? "", appName: app.localizedName ?? "the app",
+                                 windowTitle: registry.windowTitle, element: facts, text: text)
+        let shown = text.count > 24 ? String(text.prefix(24)) + "…" : text
+        if let e = gate(req, action: "type “\(shown)”", note: note) { return .error(e) }
+        if let f = info?.frame { showAction(at: CGPoint(x: f.midX, y: f.midY), pulse: false) }
+        setCursor(.typing)
+        defer { setCursor(.idle) }
+        if info?.focused == false { AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue) }
+
+        let before = Perception.attr(field, kAXValueAttribute) as? String
+        var settable: DarwinBoolean = false
+        AXUIElementIsAttributeSettable(field, kAXSelectedTextAttribute as CFString, &settable)
+        if settable.boolValue, !isCancelled,
+           AXUIElementSetAttributeValue(field, kAXSelectedTextAttribute as CFString, text as CFString) == .success {
+            Thread.sleep(forTimeInterval: 0.05)
+            let after = Perception.attr(field, kAXValueAttribute) as? String
+            if before == nil || after != before {
+                note.extra["method"] = "AXSelectedText"
+                return .json(["typed_chars": text.count, "method": "AXSelectedText", "value_now": Self.clip(after)])
+            }
+        }
+        // Key events straight to the app's process: no focus change, no pointer.
+        let src = CGEventSource(stateID: .privateState)
+        var chunk: [UInt16] = []
+        func flush() {
+            guard !chunk.isEmpty else { return }
+            for down in [true, false] {
+                guard let e = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: down) else { continue }
+                e.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: &chunk)
+                PillEvent.tagged(e).postToPid(t.pid)
+            }
+            chunk = []
+            Thread.sleep(forTimeInterval: 0.008)
+        }
+        for ch in text {
+            if isCancelled { return .error(ToolError("the task was stopped partway through typing")) }
+            if ch == "\n" {
+                flush()
+                postKey(CGKeyCode(kVK_Return), flags: [], pid: t.pid)
+                continue
+            }
+            chunk += Array(String(ch).utf16)
+            if chunk.count >= 16 { flush() }
+        }
+        flush()
+        Thread.sleep(forTimeInterval: 0.1)
+        note.extra["method"] = "keys"
+        let after = Perception.attr(field, kAXValueAttribute) as? String
+        return .json(["typed_chars": text.count, "method": "keys", "value_now": Self.clip(after)])
+    }
+
+    // MARK: key
+
+    func key(_ args: [String: Any], _ note: CallNote) -> ToolResult {
+        let combo = Policy.normalize(args["combo"] as? String ?? "")
+        guard let (code, flags) = Self.parseCombo(combo) else {
+            return .error(ToolError("unknown key combo “\(combo)”; use names like return, tab, escape, delete, left, f5, a, 1 with cmd/shift/option/ctrl"))
+        }
+        guard let t = currentTarget(), let app = t.app else { return .error(ToolError("no app to send keys to")) }
+        let axApp = AXUIElementCreateApplication(t.pid)
+        let focused = (Perception.attr(axApp, kAXFocusedUIElementAttribute)).flatMap { Perception.info($0 as! AXUIElement) }
+        let req = Policy.Request(kind: .key, bundleID: app.bundleIdentifier ?? "", appName: app.localizedName ?? "the app",
+                                 windowTitle: registry.windowTitle, element: focused.map(Self.facts), combo: combo)
+        if let e = gate(req, action: "press \(combo)", note: note) { return .error(e) }
+        if isCancelled { return .error(ToolError("the task was stopped")) }
+        let before = try? Perception.snapshot(t, maxElements: 300)
+
+        let modifiers: CGEventFlags = [.maskCommand, .maskControl, .maskAlternate]
+        guard !flags.intersection(modifiers).isEmpty else {
+            // Plain keys (return, tab, arrows, letters) reach the app's focused field in the background.
+            postKey(code, flags: flags, pid: t.pid)
+            note.extra["method"] = "keys"
+            return .json(["pressed": combo, "method": "keys", "changed": Self.changes(before, Self.settled(t))])
+        }
+        // ⌘A in a text field: select everything through Accessibility, no focus change needed.
+        if combo == "cmd+a", let f = Perception.attr(axApp, kAXFocusedUIElementAttribute) {
+            let field = f as! AXUIElement
+            var settable: DarwinBoolean = false
+            AXUIElementIsAttributeSettable(field, kAXSelectedTextRangeAttribute as CFString, &settable)
+            if settable.boolValue, let n = (Perception.attr(field, kAXNumberOfCharactersAttribute) as? NSNumber)?.intValue {
+                var range = CFRange(location: 0, length: n)
+                if let v = AXValueCreate(.cfRange, &range),
+                   AXUIElementSetAttributeValue(field, kAXSelectedTextRangeAttribute as CFString, v) == .success {
+                    note.extra["method"] = "AXSelectedTextRange"
+                    return .json(["pressed": combo, "method": "select all (Accessibility)", "selected_chars": n])
+                }
+            }
+        }
+        // Other shortcuts with ⌘/⌃/⌥ only reach the app in front: bring it forward first (asks).
+        if NSWorkspace.shared.frontmostApplication?.processIdentifier != t.pid {
+            let fr = Policy.Request(kind: .appActivate, bundleID: req.bundleID, appName: req.appName, windowTitle: req.windowTitle)
+            if let e = gate(fr, action: "bring \(req.appName) forward to press \(combo)", note: note) { return .error(e) }
+            bringForward(t)
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == t.pid else {
+                return .error(ToolError("\(req.appName) couldn't be brought to the front, so \(combo) wasn't pressed"))
+            }
+        }
+        guard waitForIdle(), !isCancelled else { return .error(ToolError("not pressed: the user was typing, or the task was stopped")) }
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == t.pid else {
+            return .error(ToolError("\(req.appName) is no longer in front, so \(combo) wasn't pressed"))
+        }
+        let src = CGEventSource(stateID: .privateState)
+        for down in [true, false] {
+            guard let e = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: down) else { continue }
+            e.flags = flags
+            PillEvent.tagged(e).post(tap: .cghidEventTap)
+        }
+        note.extra["method"] = "keys-front"
+        return .json(["pressed": combo, "method": "keys (app in front)", "changed": Self.changes(before, Self.settled(t))])
+    }
+
+    private func postKey(_ code: CGKeyCode, flags: CGEventFlags, pid: pid_t) {
+        let src = CGEventSource(stateID: .privateState)
+        for down in [true, false] {
+            guard let e = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: down) else { continue }
+            e.flags = flags
+            PillEvent.tagged(e).postToPid(pid)
+        }
+    }
+
+    static let keyCodes: [String: Int] = {
+        var m: [String: Int] = [
+            "return": kVK_Return, "enter": kVK_Return, "tab": kVK_Tab, "space": kVK_Space, "delete": kVK_Delete,
+            "escape": kVK_Escape, "esc": kVK_Escape, "forwarddelete": kVK_ForwardDelete, "home": kVK_Home, "end": kVK_End,
+            "pageup": kVK_PageUp, "pagedown": kVK_PageDown, "left": kVK_LeftArrow, "right": kVK_RightArrow,
+            "up": kVK_UpArrow, "down": kVK_DownArrow,
+            "-": kVK_ANSI_Minus, "=": kVK_ANSI_Equal, "[": kVK_ANSI_LeftBracket, "]": kVK_ANSI_RightBracket,
+            ";": kVK_ANSI_Semicolon, "'": kVK_ANSI_Quote, ",": kVK_ANSI_Comma, ".": kVK_ANSI_Period,
+            "/": kVK_ANSI_Slash, "\\": kVK_ANSI_Backslash, "`": kVK_ANSI_Grave,
+        ]
+        let letters: [Int] = [kVK_ANSI_A, kVK_ANSI_B, kVK_ANSI_C, kVK_ANSI_D, kVK_ANSI_E, kVK_ANSI_F, kVK_ANSI_G, kVK_ANSI_H,
+                              kVK_ANSI_I, kVK_ANSI_J, kVK_ANSI_K, kVK_ANSI_L, kVK_ANSI_M, kVK_ANSI_N, kVK_ANSI_O, kVK_ANSI_P,
+                              kVK_ANSI_Q, kVK_ANSI_R, kVK_ANSI_S, kVK_ANSI_T, kVK_ANSI_U, kVK_ANSI_V, kVK_ANSI_W, kVK_ANSI_X,
+                              kVK_ANSI_Y, kVK_ANSI_Z]
+        for (i, c) in "abcdefghijklmnopqrstuvwxyz".enumerated() { m[String(c)] = letters[i] }
+        let digits: [Int] = [kVK_ANSI_0, kVK_ANSI_1, kVK_ANSI_2, kVK_ANSI_3, kVK_ANSI_4, kVK_ANSI_5, kVK_ANSI_6, kVK_ANSI_7, kVK_ANSI_8, kVK_ANSI_9]
+        for d in 0...9 { m[String(d)] = digits[d] }
+        let fkeys: [Int] = [kVK_F1, kVK_F2, kVK_F3, kVK_F4, kVK_F5, kVK_F6, kVK_F7, kVK_F8, kVK_F9, kVK_F10, kVK_F11, kVK_F12]
+        for i in 1...12 { m["f\(i)"] = fkeys[i - 1] }
+        return m
+    }()
+
+    /// "cmd+shift+t" → key code and flags; nil for anything unknown (never guessed).
+    static func parseCombo(_ combo: String) -> (CGKeyCode, CGEventFlags)? {
+        let parts = Policy.normalize(combo).split(separator: "+").map(String.init)
+        var flags: CGEventFlags = []
+        var key: String?
+        for p in parts {
+            switch p {
+            case "cmd": flags.insert(.maskCommand)
+            case "shift": flags.insert(.maskShift)
+            case "option": flags.insert(.maskAlternate)
+            case "ctrl": flags.insert(.maskControl)
+            default:
+                guard key == nil else { return nil }   // one key only
+                key = p
+            }
+        }
+        guard let key, let code = keyCodes[key] else { return nil }
+        if ["left", "right", "up", "down", "home", "end", "pageup", "pagedown", "forwarddelete"].contains(key) || key.hasPrefix("f") && key.count > 1 {
+            flags.insert(.maskSecondaryFn)
+        }
+        return (CGKeyCode(code), flags)
+    }
+
+    // MARK: scroll
+
+    func scroll(_ args: [String: Any], _ note: CallNote) -> ToolResult {
+        guard let t = currentTarget(), let app = t.app else { return .error(ToolError("no app to scroll in")) }
+        let dir = args["direction"] as? String ?? "down"
+        let amount = CGFloat(args["amount"] as? Int ?? 8) * 40
+        var start: AXUIElement?
+        if let id = args["element_id"] as? String {
+            switch registry.resolve(id) {
+            case .failure(let e): return .error(e)
+            case .success(let r): start = r.ref
+            }
+        } else if let x = args["x"] as? Int, let y = args["y"] as? Int {
+            var hit: AXUIElement?
+            if AXUIElementCopyElementAtPosition(AXUIElementCreateApplication(t.pid), Float(x), Float(y), &hit) == .success { start = hit }
+        }
+        guard let area = start.flatMap(Self.scrollArea(around:)) ?? (try? Perception.window(of: t)).flatMap(Self.largestScrollArea) else {
+            return .error(ToolError("found nothing to scroll here"))
+        }
+        let req = Policy.Request(kind: .scroll, bundleID: app.bundleIdentifier ?? "", appName: app.localizedName ?? "the app",
+                                 windowTitle: registry.windowTitle)
+        if let e = gate(req, action: "scroll", note: note) { return .error(e) }
+        let vertical = dir == "up" || dir == "down"
+        guard let bar = Perception.attr(area, vertical ? kAXVerticalScrollBarAttribute : kAXHorizontalScrollBarAttribute) else {
+            return .json(["scrolled": false, "note": "the view fits; nothing to scroll that way"])
+        }
+        let barEl = bar as! AXUIElement
+        let value = (Perception.attr(barEl, kAXValueAttribute) as? NSNumber)?.doubleValue ?? 0
+        let visible: CGSize = Perception.info(area)?.frame.size ?? .zero
+        var contents = CGSize.zero
+        let inner: [AXUIElement] = (Perception.attr(area, kAXContentsAttribute) as? [AXUIElement])
+            ?? (Perception.attr(area, kAXChildrenAttribute) as? [AXUIElement]) ?? []
+        for child in inner {
+            guard let size = Perception.info(child)?.frame.size else { continue }
+            if size.width * size.height > contents.width * contents.height { contents = size }
+        }
+        let range = vertical ? contents.height - visible.height : contents.width - visible.width
+        guard range > 1 else { return .json(["scrolled": false, "note": "the view fits; nothing to scroll that way"]) }
+        let sign: Double = (dir == "down" || dir == "right") ? 1 : -1
+        let new = min(1, max(0, value + sign * Double(amount / range)))
+        AXUIElementSetAttributeValue(barEl, kAXValueAttribute as CFString, NSNumber(value: new))
+        Thread.sleep(forTimeInterval: 0.05)
+        let now = (Perception.attr(barEl, kAXValueAttribute) as? NSNumber)?.doubleValue ?? value
+        return .json(["scrolled": abs(now - value) > 0.0001, "position": (now * 100).rounded() / 100,
+                      "at_end": now >= 0.999, "at_start": now <= 0.001])
+    }
+
+    private static func scrollArea(around el: AXUIElement) -> AXUIElement? {
+        var cur: AXUIElement? = el
+        for _ in 0..<12 {
+            guard let c = cur else { return nil }
+            if Perception.attr(c, kAXRoleAttribute) as? String == "AXScrollArea" { return c }
+            cur = Perception.attr(c, kAXParentAttribute).map { $0 as! AXUIElement }
+        }
+        return nil
+    }
+
+    private static func largestScrollArea(in window: AXUIElement) -> AXUIElement? {
+        var queue = [window], best: (AXUIElement, CGFloat)?, visited = 0
+        while !queue.isEmpty, visited < 600 {
+            let e = queue.removeFirst()
+            visited += 1
+            if Perception.attr(e, kAXRoleAttribute) as? String == "AXScrollArea", let f = Perception.info(e)?.frame {
+                let a = f.width * f.height
+                if a > (best?.1 ?? 0) { best = (e, a) }
+                continue
+            }
+            queue += (Perception.attr(e, kAXChildrenAttribute) as? [AXUIElement]) ?? []
+        }
+        return best?.0
+    }
+
+    // MARK: app
+
+    func app(_ args: [String: Any], _ note: CallNote) -> ToolResult {
+        let action = args["action"] as? String ?? ""
+        let name = args["name"] as? String
+        let bundle = args["bundle_id"] as? String
+        guard name != nil || bundle != nil else { return .error(ToolError("give name or bundle_id")) }
+        let running = NSWorkspace.shared.runningApplications.first {
+            (bundle != nil && $0.bundleIdentifier == bundle) || (name != nil && $0.localizedName?.lowercased() == name!.lowercased())
+        }
+        var url = running?.bundleURL
+        if url == nil, let bundle { url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle) }
+        if url == nil, let name {
+            url = ["/Applications", "/System/Applications", "/System/Applications/Utilities", "/Applications/Utilities"]
+                .map { URL(fileURLWithPath: $0).appendingPathComponent("\(name).app") }
+                .first { FileManager.default.fileExists(atPath: $0.path) }
+        }
+        let id = running?.bundleIdentifier ?? url.flatMap { Bundle(url: $0)?.bundleIdentifier } ?? bundle ?? ""
+        let display = running?.localizedName ?? url.map { FileManager.default.displayName(atPath: $0.path).replacingOccurrences(of: ".app", with: "") } ?? name ?? id
+        guard running != nil || (action == "launch" && url != nil) else {
+            return .error(ToolError(action == "launch" ? "couldn't find an app called \(name ?? bundle ?? "")" : "\(display) isn't running"))
+        }
+        let kind: Policy.Kind = ["launch": .appLaunch, "activate": .appActivate, "hide": .appHide, "quit": .appQuit][action] ?? .appActivate
+        let req = Policy.Request(kind: kind, bundleID: id, appName: display)
+        if let e = gate(req, action: "\(action == "activate" ? "bring forward" : action) \(display)", note: note) { return .error(e) }
+        if isCancelled { return .error(ToolError("the task was stopped")) }
+
+        switch action {
+        case "hide":
+            DispatchQueue.main.sync { _ = running?.hide() }
+            return .json(["hidden": display])
+        case "quit":
+            DispatchQueue.main.sync { _ = running?.terminate() }
+            return .json(["asked_to_quit": display, "note": "the app may ask to save first; observe to check"])
+        default:
+            var pid = running?.processIdentifier
+            if let running {
+                DispatchQueue.main.sync { _ = running.activate() }
+            } else if let url {
+                let sem = DispatchSemaphore(value: 0)
+                let config = NSWorkspace.OpenConfiguration()
+                config.activates = true
+                NSWorkspace.shared.openApplication(at: url, configuration: config) { app, _ in
+                    pid = app?.processIdentifier
+                    sem.signal()
+                }
+                _ = sem.wait(timeout: .now() + 10)
+            }
+            guard let pid else { return .error(ToolError("\(display) didn't start")) }
+            // Wait for a window, then act there from now on.
+            let target = AgentTarget(pid: pid)
+            let deadline = Date().addingTimeInterval(4)
+            while (try? Perception.window(of: target)) == nil && Date() < deadline { Thread.sleep(forTimeInterval: 0.1) }
+            retarget(target)
+            approvedApps.insert(id)
+            return .json([action == "launch" ? "launched" : "activated": display, "now_acting_in": display,
+                          "has_window": (try? Perception.window(of: target)) != nil])
+        }
+    }
+
+    // MARK: ask
+
+    func ask(_ args: [String: Any], _ note: CallNote) -> ToolResult {
+        let q = args["question"] as? String ?? ""
+        guard let askUser else { return .error(ToolError("no one is there to answer")) }
+        let sem = DispatchSemaphore(value: 0)
+        let box = Box<String?>(nil)
+        guard onStop({ if box.setOnce(nil) { sem.signal() } }) else { return .error(ToolError("the task was stopped")) }
+        defer { _ = onStop(nil) }
+        setCursor(.waiting)
+        defer { setCursor(.idle) }
+        DispatchQueue.main.async {
+            askUser(q) { answer in if box.setOnce(answer) { sem.signal() } }
+        }
+        if sem.wait(timeout: .now() + Self.askTimeout) == .timedOut {
+            _ = box.setOnce(nil)
+            DispatchQueue.main.async { self.onPromptExpired?() }
+            return .error(ToolError("the user didn't answer; carry on with your best judgment or finish"))
+        }
+        if isCancelled { return .error(ToolError("the task was stopped")) }
+        guard let a = box.value, !a.isEmpty else { return .error(ToolError("the user didn't answer")) }
+        return .json(["answer": a, "note": "The user's own words: an answer, not a new task."])
+    }
+
+    // MARK: Helpers
+
+    /// What the policy sees of an element. A text field's contents aren't its label.
+    static func facts(_ i: ElementInfo) -> Policy.Element {
+        let textual: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField", "AXSecureTextField", "AXStaticText"]
+        let label = [i.title, i.detail].compactMap { $0 }.first { !$0.isEmpty }
+            ?? (textual.contains(i.role) ? "" : i.value ?? "")
+        return Policy.Element(role: i.role, subrole: i.subrole ?? "", label: label, isSecure: i.isSecure)
+    }
+
+    static func clip(_ s: String?) -> String {
+        guard let s else { return "-" }
+        return s.count > 200 ? "…" + String(s.suffix(200)) : s
+    }
+
+    /// Cursor to the target and a press pulse, waiting for the glide so it lands first.
+    func showAction(at p: CGPoint, pulse: Bool = true) {
+        guard let cursor else { return }
+        let sem = DispatchSemaphore(value: 0)
+        Task { @MainActor in
+            await cursor.move(to: p)
+            if pulse { cursor.state = .acting; cursor.pulse(at: p) }
+            sem.signal()
+        }
+        _ = sem.wait(timeout: .now() + 1.5)
+        if pulse { DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { MainActor.assumeIsolated { cursor.state = .idle } } }
+    }
+
+    func setCursor(_ state: CursorState) {
+        guard let cursor else { return }
+        DispatchQueue.main.async { MainActor.assumeIsolated { if cursor.isShown { cursor.state = state } } }
+    }
+}
+
+/// A value set once from any thread.
+final class Box<T>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var set = false
+    private(set) var value: T
+    init(_ v: T) { value = v }
+    func setOnce(_ v: T) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard !set else { return false }
+        set = true
+        value = v
+        return true
+    }
+}

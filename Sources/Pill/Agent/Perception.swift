@@ -194,11 +194,14 @@ final class ElementRegistry {
     private let lock = NSLock()
     private var entries: [String: (info: ElementInfo, ref: AXUIElement)] = [:]
     private(set) var target: AgentTarget?
+    /// The observed window's title (for the policy's settings-pane check).
+    private(set) var windowTitle = ""
 
     func replace(with snapshot: Perception.Snapshot, target: AgentTarget) -> [String] {
         lock.lock(); defer { lock.unlock() }
         entries = [:]
         self.target = target
+        windowTitle = snapshot.windowTitle
         var ids: [String] = []
         for (i, e) in snapshot.elements.enumerated() {
             let id = "e\(i + 1)"

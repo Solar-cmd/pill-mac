@@ -57,11 +57,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             agent = AgentController()
             agent.onStep = { [weak self] text in self?.state.agentStep(text) }
             agent.onDone = { [weak self] text, success in self?.state.agentDone(text, success: success) }
+            agent.onApproval = { [weak self] approval, _ in self?.state.showApproval(approval) }
+            agent.onQuestion = { [weak self] question, _ in self?.state.showQuestion(question) }
+            agent.onPromptCleared = { [weak self] in self?.state.prompt = nil }
         }
         state.onAgentTask = { [weak self] mode, goal in
             MainActor.assumeIsolated { self?.agent.start(mode, goal: goal) ?? false }
         }
         state.onStopAgent = { [weak self] in MainActor.assumeIsolated { self?.agent.stop() } }
+        state.agentRunning = { [weak self] in MainActor.assumeIsolated { self?.agent.isRunning ?? false } }
+        state.onApprovalAnswer = { [weak self] a in MainActor.assumeIsolated { self?.agent.answerApproval(a) } }
+        state.onQuestionAnswer = { [weak self] t in MainActor.assumeIsolated { self?.agent.answerQuestion(t) } }
 
         host = NSHostingView(rootView: PillView(state: state) { [weak self] size in
             self?.pillSize = size
