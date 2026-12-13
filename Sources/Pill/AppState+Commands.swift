@@ -2,15 +2,15 @@ import AppKit
 
 /// Slash commands: the list, running them, and saving defaults.
 extension AppState {
-    /// Every command is one word. /screen and /long take your message after them.
+    /// Every command is one word. Commands that take a message or task take it after them.
     var commands: [SlashCommand] {
         func mark(_ on: Bool) -> String { on ? " · on" : " · off" }
         func current(_ m: String) -> String { model == m && backend != "local" ? " · current" : "" }
         return [
             .init(name: "screen", args: "question", help: "ask about your screen"),
-            .init(name: "point", args: "question", help: "Claude points at the answer on screen"),
-            .init(name: "do", args: "task", help: "Claude does it, asking before anything risky"),
+            .init(name: "work", args: "task or question", help: "Claude shows you, or does it on screen"),
             .init(name: "stop", args: "", help: "stop what Claude is doing"),
+            .init(name: "resume", args: "", help: "continue the last unfinished task"),
             .init(name: "long", args: "question", help: "a detailed answer"),
             .init(name: "highlight", args: "question",
                   help: "ask about highlighted text" + (selectionAtOpen != nil ? " · found" : "")),
@@ -80,7 +80,7 @@ extension AppState {
             answer = "Started a new conversation."
         case "help", "":
             answer = commands.map { "\($0.usage) — \($0.help)" }.joined(separator: "\n")
-                + "\n\nTab or Enter picks a command; /screen and /long take your message after them."
+                + "\n\nTab or Enter picks a command; commands that take a message or task take it after them."
         case "haiku", "sonnet", "opus", "model":
             let m = name == "model" ? (arg ?? "") : name
             guard Self.modelNames.contains(m) else {
@@ -159,10 +159,13 @@ extension AppState {
         case "log":
             if arg == "clear" {
                 AuditLog.shared.clear()
+                TaskStore.clear()
                 answer = "Cleared the log of what Claude did."
             } else if let task = AuditLog.shared.lastTask() {
                 let lines = AuditLog.shared.lines(task: task)
-                answer = "Last task, step by step:\n" + lines.map { l in
+                let rec = TaskStore.all().last { $0.id == task }
+                let head = rec.map { "“\($0.goal)” · \($0.outcome)\n\($0.summary)\n\n" } ?? ""
+                answer = head + "Step by step:\n" + lines.map { l in
                     let tool = l["tool"] as? String ?? "?"
                     let target = (l["target"] as? String).flatMap { $0.isEmpty ? nil : " · " + $0 } ?? ""
                     let who = l["approver"] as? String ?? ""

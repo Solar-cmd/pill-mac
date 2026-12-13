@@ -1,6 +1,6 @@
 import AppKit
 
-// `--agenttest <dir> --do-script`: the /do scenarios, played over real HTTP to Pill's tool
+// `--agenttest <dir> --do-script`: the /work action scenarios, played over real HTTP to Pill's tool
 // server in Pill's private test window. The test answers approvals itself.
 extension AppDelegate {
     @MainActor
@@ -27,6 +27,8 @@ extension AppDelegate {
         var calls = 0
         router.onCall = { _, _, _ in calls += 1 }
 
+        // Each section starts with a fresh watchdog (the error tests would otherwise trip it).
+        func freshWatchdog() { router.resetWatchdog() }
         func ids() async -> [String: String] {
             let seen = await client.tool("observe", [:])
             var out: [String: String] = [:]
@@ -70,6 +72,7 @@ extension AppDelegate {
         let twoKeys = await client.tool("key", ["combo": "a+b"])
         print("SELFTEST do key unknown=[\(badKey.text)] two=[\(twoKeys.isError)]")
 
+        freshWatchdog()
         // 5. No answer within the timeout counts as denied, and the prompt is cleared.
         router.approvalTimeout = 1
         silent = true
@@ -81,18 +84,50 @@ extension AppDelegate {
         silent = false
         router.approvalTimeout = ToolRouter.defaultApprovalTimeout
 
+        freshWatchdog()
         // 6. Pointer fallback, approved: clicks Press me with the real pointer and puts it back.
         el = await ids()
         let pressFrame = await Self.frameOf(el["Press me"] ?? press, client: client)
-        let home = CGEvent(source: nil)?.location ?? .zero
         let previous = NSWorkspace.shared.frontmostApplication
         asked = []
         let before = window.presses
         let pointer = await client.tool("click", ["x": Int(pressFrame.midX), "y": Int(pressFrame.midY)])
-        let back = CGEvent(source: nil)?.location ?? .zero
         print("SELFTEST do pointer asked=\(asked) error=\(pointer.isError) text=[\(pointer.isError ? pointer.text : "")] presses+\(window.presses - before) pointer-restored=\(pointer.json?["pointer_restored"] ?? "-")")
         _ = previous?.activate()               // give the user's app its focus back
 
+        freshWatchdog()
+        // 6b. You took over: actions wait while paused, run once you let go, and give up if you don't.
+        let pause = PauseState()
+        router.waitWhilePaused = { pause.waitUntilResumed(limit: 1.5) }
+        el = await ids()
+        let pressID = el["Press me"] ?? press
+        pause.set(true)
+        let held0 = window.presses
+        async let heldClick = client.tool("click", ["element_id": pressID])
+        try? await Task.sleep(for: .milliseconds(600))
+        let whilePaused = window.presses - held0
+        pause.set(false)
+        let held = await heldClick
+        pause.set(true)
+        let gaveUp = await client.tool("click", ["element_id": pressID])
+        pause.set(false)
+        router.waitWhilePaused = { true }
+        print("SELFTEST do pause ran-while-paused=\(whilePaused) ran-after=\(window.presses - held0) held-error=\(held.isError) gave-up=[\(gaveUp.text.prefix(60))]")
+
+        // 6c. Loops and budgets: the same action three times trips it; then only finish runs.
+        var limits: [String] = []
+        router.onLimit = { limits.append($0) }
+        router.resetWatchdog()
+        for _ in 0..<3 { _ = await client.tool("click", ["element_id": pressID]) }
+        let blocked = await client.tool("observe", [:])
+        router.resetWatchdog(maxSteps: 2)
+        _ = await client.tool("observe", [:]); _ = await client.tool("observe", [:])
+        let overBudget = await client.tool("observe", [:])
+        let finishAllowed = await client.tool("finish", ["summary": "limit test", "success": false])
+        router.resetWatchdog()
+        print("SELFTEST do limits loop=[\(limits.first ?? "-")] blocked=[\(blocked.text.prefix(70))] budget=[\(overBudget.text.prefix(50))] finish-ok=\(!finishAllowed.isError)")
+
+        freshWatchdog()
         // 7. Stop: a pending approval is answered "stopped" at once; nothing runs afterwards.
         silent = true
         router.approvalTimeout = 10

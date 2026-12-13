@@ -8,19 +8,20 @@ extension AppDelegate {
         setvbuf(stdout, nil, _IONBF, 0)       // lines survive even if the test dies
         let window = AgentTestWindow()
         window.show()
-        // `--pill "<question>"`: /point typed into the pill, aimed at the test window.
+        // `--pill "<question>"`: /work typed into the pill, read-only,, aimed at the test window.
         if let i = args.firstIndex(of: "--pill"), i + 1 < args.count {
             runPillPointTest(args[i + 1], window: window)
             return
         }
-        // `--pill-do "<goal>" [--target textedit] [--stop-after-first]`: /do through the pill,
+        // `--pill-do "<goal>" [--target textedit] [--stop-after-first]`: /work through the pill,
         // answering approvals like a careful user: allow ordinary ones, deny risky ones.
         if let i = args.firstIndex(of: "--pill-do"), i + 1 < args.count {
             var target = AgentTarget(pid: getpid(), windowTitle: AgentTestWindow.title)
-            if args.contains("textedit"), let te = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.TextEdit").first {
+            if args.contains("textedit"), let te = NSRunningApplication.textEdit {
                 target = AgentTarget(pid: te.processIdentifier)
             }
-            runPillDoTest(args[i + 1], target: target, window: window, stopAfterFirst: args.contains("--stop-after-first"))
+            runPillDoTest(args[i + 1], target: target, window: window, stopAfterFirst: args.contains("--stop-after-first"),
+                          takeover: args.contains("--takeover"))
             return
         }
         let session = AgentSession()
@@ -35,7 +36,7 @@ extension AppDelegate {
         session.router.target = { AgentTarget(pid: getpid(), windowTitle: AgentTestWindow.title) }
         // `--target textedit`: a live run in TextEdit's front document (made by the test harness).
         if args.contains("--target"), args.contains("textedit"),
-           let textEdit = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.TextEdit").first {
+           let textEdit = NSRunningApplication.textEdit {
             session.router.target = { AgentTarget(pid: textEdit.processIdentifier) }
         }
         Task { @MainActor in
@@ -153,11 +154,11 @@ extension AppDelegate {
                 if self.state.isLoading, steps.last != self.state.answer, !self.state.answer.isEmpty { steps.append(self.state.answer) }
             }
         }
-        state.input = "/point " + question
+        state.input = "/work " + question
         state.submit()
         print("SELFTEST pill started loading=\(state.isLoading) footnote=\(state.footnote ?? "-") error=\(state.error ?? "-")")
-        state.input = "/point second task"
-        let busy = MainActor.assumeIsolated { agent.start(.point, goal: "x") }
+        state.input = "/work second task"
+        let busy = MainActor.assumeIsolated { agent.start(.work, goal: "x") }
         print("SELFTEST pill one-at-a-time second-refused=\(!busy)")
         func poll() {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [self] in
@@ -177,7 +178,7 @@ extension AppDelegate {
 }
 
 extension AppDelegate {
-    func runPillDoTest(_ goal: String, target: AgentTarget, window: AgentTestWindow, stopAfterFirst: Bool) {
+    func runPillDoTest(_ goal: String, target: AgentTarget, window: AgentTestWindow, stopAfterFirst: Bool, takeover: Bool = false) {
         MainActor.assumeIsolated { agent.target = { target } }
         let start = Date()
         let stamp = { String(format: "%5.1fs", Date().timeIntervalSince(start)) }
@@ -186,9 +187,13 @@ extension AppDelegate {
         var taskID = ""
         var stopped = false
         var callsAtStop = 0
-        AllowRules.clear()
+        if !goal.hasPrefix("/resume") { AllowRules.clear() }
         let userApp = NSWorkspace.shared.frontmostApplication   // given back afterwards
-        state.input = "/do " + goal
+        var tookOver: Date?
+        var pausedAt: Date?
+        var resumedAt: Date?
+        var pausedTexts: [String] = []
+        state.input = goal.hasPrefix("/") ? goal : "/work " + goal
         state.submit()
         MainActor.assumeIsolated { taskID = agent.router?.taskID ?? "" }
         print("SELFTEST pilldo \(stamp()) started loading=\(state.isLoading) error=\(state.error ?? "-")")
@@ -209,6 +214,14 @@ extension AppDelegate {
                         self.state.answerPrompt(escape: true)
                     }
                 }
+                // Takeover drill: a real (untagged) zero-length scroll, like you touching the trackpad.
+                if takeover, tookOver == nil, AuditLog.shared.lines(task: taskID).count >= 1 {
+                    tookOver = Date()
+                    CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: 0, wheel2: 0, wheel3: 0)?.post(tap: .cgSessionEventTap)
+                }
+                let paused = MainActor.assumeIsolated { self.agent.pause.isPaused }
+                if paused, pausedAt == nil { pausedAt = Date(); pausedTexts.append(self.state.answer) }
+                if !paused, pausedAt != nil, resumedAt == nil { resumedAt = Date() }
                 if stopAfterFirst, !stopped, AuditLog.shared.lines(task: taskID).count >= 1 {
                     stopped = true
                     callsAtStop = AuditLog.shared.lines(task: taskID).count
@@ -229,6 +242,18 @@ extension AppDelegate {
                         print("SELFTEST pilldo audit \(l["step"] ?? "?") \(l["tool"] ?? "?") target=[\(l["target"] ?? "")] decision=\(l["decision"] ?? "") approver=\(l["approver"] ?? "") result=[\(String(describing: l["result"] ?? "").prefix(90))]")
                     }
                     let stopMs = MainActor.assumeIsolated { agent.lastStopMs }
+                    if let tookOver {
+                        let pauseMs = pausedAt.map { Int($0.timeIntervalSince(tookOver) * 1000) } ?? -1
+                        let heldMs = (pausedAt != nil && resumedAt != nil) ? Int(resumedAt!.timeIntervalSince(pausedAt!) * 1000) : -1
+                        // Mutating actions that finished while paused (there should be none).
+                        let fmt = ISO8601DateFormatter()
+                        let during = lines.filter { l in
+                            guard ["click", "type", "key", "scroll", "app"].contains(l["tool"] as? String ?? ""),
+                                  let t = (l["time"] as? String).flatMap(fmt.date(from:)), let p = pausedAt else { return false }
+                            return t > p.addingTimeInterval(0.05) && t < (resumedAt ?? .distantFuture)
+                        }.count
+                        print("SELFTEST pilldo takeover paused-after=\(pauseMs)ms held=\(heldMs)ms actions-while-paused=\(during) paused-text=\(pausedTexts)")
+                    }
                     print("SELFTEST pilldo \(stamp()) done steps=\(steps) answer=[\(state.answer)] error=\(state.error ?? "-") prompts=\(prompts.count) presses=\(window.presses) deletes=\(window.deletes) name=[\(window.nameField.stringValue)] password-empty=\(window.passwordField.stringValue.isEmpty)" + (stopped ? " stop-ms=\(stopMs.map { String(format: "%.0f", $0) } ?? "-") calls-after-stop=\(lines.count - callsAtStop)" : ""))
                     _ = userApp?.activate()
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { exit(0) }

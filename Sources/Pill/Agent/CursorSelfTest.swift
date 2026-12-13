@@ -131,11 +131,7 @@ extension AppDelegate {
     static func orange(in image: CGImage?, region: CGRect, scale: CGFloat) -> Int {
         guard let image else { return -1 }
         let w = image.width, h = image.height
-        var px = [UInt8](repeating: 0, count: w * h * 4)
-        guard let ctx = CGContext(data: &px, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
-                                  space: CGColorSpaceCreateDeviceRGB(),
-                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return -1 }
-        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        guard let px = AppDelegate.rgba(image) else { return -1 }
         let r = region.applying(CGAffineTransform(scaleX: scale, y: scale)).intersection(CGRect(x: 0, y: 0, width: w, height: h))
         guard !r.isNull else { return 0 }
         var n = 0

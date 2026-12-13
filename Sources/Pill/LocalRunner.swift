@@ -144,18 +144,15 @@ final class LocalRunner {
 
     private func ensureServer() async throws {
         if await healthy() { return }
-        startLock.lock()
-        let job: Task<Void, Error>
-        if let existing = starting {
-            job = existing
-        } else {
-            job = Task { [weak self] in
+        let job: Task<Void, Error> = startLock.withLock {
+            if let existing = starting { return existing }
+            let job = Task { [weak self] in
                 defer { self?.startLock.withLock { self?.starting = nil } }
                 try await self?.startServer()
             }
             starting = job
+            return job
         }
-        startLock.unlock()
         try await job.value
     }
 

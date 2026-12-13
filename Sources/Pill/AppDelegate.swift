@@ -25,7 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var keyCapture: KeyCapture!
     var askedForTrust = false
     var clickMonitor: Any?
-    /// Claude's cursor and agent tasks (/point). Main-thread only, like everything here.
+    /// Claude's cursor and agent tasks (/work). Main-thread only, like everything here.
     var agent: AgentController!
     /// While borrowing keys: watches for a password field turning on secure input.
     var secureInputTimer: Timer?
@@ -57,15 +57,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             agent = AgentController()
             agent.onStep = { [weak self] text in self?.state.agentStep(text) }
             agent.onDone = { [weak self] text, success in self?.state.agentDone(text, success: success) }
-            agent.onApproval = { [weak self] approval, _ in self?.state.showApproval(approval) }
-            agent.onQuestion = { [weak self] question, _ in self?.state.showQuestion(question) }
+            // An approval or question takes the keyboard back (without focus), so ↩ and ⎋ answer
+            // it even after Claude brought another app forward or you clicked elsewhere.
+            agent.onApproval = { [weak self] approval, _ in self?.reclaimKeys(); self?.state.showApproval(approval) }
+            agent.onQuestion = { [weak self] question, _ in self?.reclaimKeys(); self?.state.showQuestion(question) }
             agent.onPromptCleared = { [weak self] in self?.state.prompt = nil }
+            agent.pillHasKeys = { [weak self] in self?.pillHasKeys ?? false }
+            agent.onPaused = { [weak self] paused in self?.state.agentPaused(paused) }
+            agent.onProgress = { [weak self] step, limit in self?.state.agentProgress(step, of: limit) }
         }
         state.onAgentTask = { [weak self] mode, goal in
             MainActor.assumeIsolated { self?.agent.start(mode, goal: goal) ?? false }
         }
         state.onStopAgent = { [weak self] in MainActor.assumeIsolated { self?.agent.stop() } }
         state.agentRunning = { [weak self] in MainActor.assumeIsolated { self?.agent.isRunning ?? false } }
+        state.onResumeAgent = { [weak self] in
+            MainActor.assumeIsolated {
+                guard let agent = self?.agent else { return "Not ready." }
+                if agent.isRunning { agent.resumeFromPause(); return "Claude is already working; carrying on." }
+                return agent.resume()
+            }
+        }
         state.onApprovalAnswer = { [weak self] a in MainActor.assumeIsolated { self?.agent.answerApproval(a) } }
         state.onQuestionAnswer = { [weak self] t in MainActor.assumeIsolated { self?.agent.answerQuestion(t) } }
 
@@ -208,6 +220,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// The fallback: the panel becomes the key window (Pill still doesn't activate).
+    func reclaimKeys() {
+        guard state.isShown, !pillHasKeys else { return }
+        focus()
+    }
+
     func takeKeyboard() {
         keyCapture.stop()
         secureInputTimer?.invalidate()

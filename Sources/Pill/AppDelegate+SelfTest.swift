@@ -348,26 +348,9 @@ extension AppDelegate {
         exit(0)
     }
 
-    /// The display under the pill, captured like a screen recorder (no windows excluded).
-    @MainActor
-    private func displayPixels() async -> (image: CGImage, screen: NSRect)? {
-        guard let screen = panel.screen ?? NSScreen.main,
-              let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID,
-              let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
-              let display = content.displays.first(where: { $0.displayID == id }) else { return nil }
-        let config = SCStreamConfiguration()
-        config.width = display.width
-        config.height = display.height
-        config.showsCursor = false
-        let filter = SCContentFilter(display: display, excludingWindows: [])
-        guard let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-        else { return nil }
-        return (image, screen.frame)
-    }
-
     /// Mean per-channel difference (0–255) over the pill's area between two captures.
     private func pillDifference(_ a: (image: CGImage, screen: NSRect)?, _ b: (image: CGImage, screen: NSRect)?) -> Double {
-        guard let a, let b, let pa = rgba(a.image), let pb = rgba(b.image) else { return -1 }
+        guard let a, let b, let pa = Self.rgba(a.image), let pb = Self.rgba(b.image) else { return -1 }
         let w = a.image.width, h = a.image.height
         let sx = Double(w) / a.screen.width, sy = Double(h) / a.screen.height
         let x0 = Int((pillTopLeft.x - a.screen.minX) * sx), y0 = Int((a.screen.maxY - pillTopLeft.y) * sy)
@@ -383,7 +366,8 @@ extension AppDelegate {
         return n > 0 ? total / n : -1
     }
 
-    private func rgba(_ image: CGImage) -> [UInt8]? {
+    /// An image's pixels as RGBA bytes, top-left origin.
+    static func rgba(_ image: CGImage) -> [UInt8]? {
         var px = [UInt8](repeating: 0, count: image.width * image.height * 4)
         guard let ctx = CGContext(data: &px, width: image.width, height: image.height, bitsPerComponent: 8,
                                   bytesPerRow: image.width * 4, space: CGColorSpaceCreateDeviceRGB(),

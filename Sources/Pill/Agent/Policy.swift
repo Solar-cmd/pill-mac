@@ -3,7 +3,7 @@ import Foundation
 /// Decides, in code, whether an action Claude asks for may run. Claude proposes; Pill disposes:
 /// nothing the model says changes these rules. Pure (no AppKit state), so it's unit-tested.
 enum Policy {
-    enum Mode: String { case point, `do`, go }
+    enum Mode: String { case point, `do` }
 
     enum Kind: String {
         case click, type, key, scroll

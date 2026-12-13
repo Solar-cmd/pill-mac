@@ -1,21 +1,24 @@
 import AppKit
+import Carbon.HIToolbox
 
-/// What a task may do: `point` looks and shows; `do` acts, with every action through `Policy`.
+/// What a task may do. `/work` is the only command: Claude points when you ask where or how,
+/// and acts when you ask it to do something, with every action through `Policy`.
+/// `point` (look and show only) remains for the self-tests.
 enum AgentMode: String {
     case point
-    case `do`
+    case work
 
     var tools: Set<String> {
         switch self {
         case .point: ToolRouter.pointTools
-        case .do: ToolRouter.doTools
+        case .work: ToolRouter.doTools
         }
     }
 
     var policy: Policy.Mode {
         switch self {
         case .point: .point
-        case .do: .do
+        case .work: .do
         }
     }
 
@@ -31,17 +34,24 @@ enum AgentMode: String {
             under 20 words, no need to say you highlighted it. Don't call move before highlight. If \
             nothing on screen answers it, skip highlight and say so in finish instead of guessing.
             """
-        case .do:
+        case .work:
             """
-            Mode: do. Carry out the user's goal in the app that's in front (or one you open with \
-            the app tool). Pill checks every action against its safety rules and may ask the user; \
-            a denial is final: don't retry it or work around it, choose another way or finish. \
-            Prefer element IDs from observe; click by x,y only when there's no element (it moves the \
-            user's pointer and always needs their approval). To type, give the field's element_id \
-            (or click the field first). After each action read the changed summary; observe again \
-            only if you need new IDs. Use ask only when the goal is truly ambiguous. Never enter \
-            passwords, payment details or personal data the user didn't give you in the goal. \
-            Finish with one short sentence on what's now true on screen.
+            Mode: work. First decide what the user wants. \
+            If they ask where something is or how to do something (a question), don't act: observe \
+            once, highlight the element that answers it (label of one to three words), then finish \
+            with one short sentence, under 20 words. \
+            If they ask you to do something (a task), carry it out in the app that's in front (or one \
+            you open with the app tool). Pill checks every action against its safety rules and may \
+            ask the user; a denial is final: don't retry it or work around it, choose another way or \
+            finish. Prefer element IDs from observe; click by x,y only when there's no element (it \
+            moves the user's pointer and always needs their approval). To type, give the field's \
+            element_id (or click the field first). After each action read the changed summary; \
+            observe again only if you need new IDs. Use ask only when the goal is truly ambiguous. \
+            Never enter passwords, payment details or personal data the user didn't give you. \
+            You have at most 30 steps and 4 minutes; if a tool says a limit was reached or the user \
+            took over, call finish at once with what's done. Before finishing a task, check the \
+            result you claim (e.g. a value or a toggle state in observe), then finish with one short \
+            sentence on what's now true on screen.
             """
         }
     }
@@ -52,7 +62,7 @@ enum AgentMode: String {
 @MainActor
 final class AgentController {
     let cursor = AgentCursor()
-    /// Watches for the panic hotkey (and, from Phase 2, the user taking over) during a task.
+    /// Watches for the panic hotkey and the user taking over during a task.
     let input = RealInputMonitor()
     private var session: AgentSession?
     private var runner: AgentRunner?
@@ -70,23 +80,57 @@ final class AgentController {
     var onPromptCleared: (() -> Void)?
     private var pendingApproval: ((Approval.Answer) -> Void)?
     private var pendingQuestion: ((String?) -> Void)?
-    private(set) var mode: AgentMode = .point
     private(set) var router: ToolRouter?
     /// How long the last stop took, from the call to the CLI having exited (self-test).
     private(set) var lastStopMs: Double?
 
+    /// You took over: actions wait until you've let go for 2.5 s in the same app.
+    let pause = PauseState()
+    var onPaused: ((Bool) -> Void)?
+    /// Whether the pill holds the keyboard (then your typing goes to the pill, not an app).
+    var pillHasKeys: () -> Bool = { false }
+    /// Steps so far / the limit, for the pill's footnote.
+    var onProgress: ((Int, Int) -> Void)?
+    private var pauseTimer: Timer?
+    private var limitReason: String?
+    private var goal = ""
+    private var sessionID: String?
+    private var started = Date()
+    private var steps = 0
+    private(set) var stopReason: String?
+
+    /// Continues the last unfinished task in the same Claude session.
+    @discardableResult
+    func resume() -> String? {
+        guard !isRunning else { return "Claude is already working." }
+        guard let last = TaskStore.last, last.outcome != "done", let id = last.sessionID else {
+            return "There's no unfinished task to resume."
+        }
+        _ = start(.work, goal: last.goal, resumeSession: id)
+        return nil
+    }
+
     /// Returns false if a task is already running (one at a time).
     @discardableResult
-    func start(_ mode: AgentMode, goal: String) -> Bool {
+    func start(_ mode: AgentMode, goal: String, resumeSession: String? = nil) -> Bool {
         guard !isRunning else { return false }
         guard let target = target() else {
             finish("No app is in front to look at.", success: false)
             return true
         }
         isRunning = true
-        self.mode = mode
+        self.goal = goal
+        sessionID = resumeSession
+        started = Date()
+        steps = 0
+        limitReason = nil
+        stopReason = nil
+        pause.set(false)
         input.onPanic = { [weak self] in
             MainActor.assumeIsolated { self?.panic() }
+        }
+        input.onRealInput = { [weak self] isKey in
+            MainActor.assumeIsolated { self?.realInput(isKey: isKey) }
         }
         input.start()
         let session = AgentSession()
@@ -94,6 +138,10 @@ final class AgentController {
         session.router.mode = mode.policy
         session.router.target = { target }
         session.router.lastRealInput = { [input] in input.lastRealInput }
+        session.router.waitWhilePaused = { [pause] in pause.waitUntilResumed(limit: 20) }
+        session.router.onLimit = { [weak self] why in
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.limitReached(why, session: session) } }
+        }
         session.router.approve = { [weak self] approval, reply in
             MainActor.assumeIsolated {
                 guard let self, self.isRunning else { reply(.stopped); return }
@@ -145,9 +193,13 @@ final class AgentController {
             guard self.session === session else { return }      // stopped meanwhile
             let runner = AgentRunner()
             self.runner = runner
-            runner.start(goal: goal, tools: Array(mode.tools), modePrompt: mode.prompt) { [weak self] event in
+            let prompt = resumeSession == nil ? goal
+                : "Continue the goal from the last completed step. Observe first: the screen may have changed. The goal: \(goal)"
+            runner.start(goal: prompt, tools: Array(mode.tools), modePrompt: mode.prompt, resume: resumeSession) { [weak self] event in
                 guard let self, self.session === session else { return }
                 switch event {
+                case .started(let id, _):
+                    if !id.isEmpty { self.sessionID = id }
                 case .finished(let result, let isError, _, _):
                     self.finish(result.isEmpty ? "Claude stopped without an answer." : result, success: !isError)
                 case .failed(let why):
@@ -168,8 +220,63 @@ final class AgentController {
     /// Ends the task now: the CLI is terminated and the cursor disappears.
     func stop() {
         guard isRunning else { return }
+        record(outcome: "stopped", summary: "Stopped by you.")
         tearDown()
         cursor.teardown()
+    }
+
+    // MARK: Taking over
+
+    /// A real click, scroll, or a key typed into another app (not the pill) pauses the task.
+    private func realInput(isKey: Bool) {
+        guard isRunning, pendingApproval == nil, pendingQuestion == nil else { return }
+        if isKey && pillHasKeys() { return }
+        guard !pause.isPaused else { return }
+        pause.set(true, app: NSWorkspace.shared.frontmostApplication?.processIdentifier)
+        cursor.state = .waiting
+        onPaused?(true)
+        pauseTimer?.invalidate()
+        pauseTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.checkResume() }
+        }
+    }
+
+    /// Picks up again once you've let go for 2.5 s and the same app is still in front.
+    private func checkResume() {
+        guard isRunning, pause.isPaused else { pauseTimer?.invalidate(); return }
+        let idle = input.lastRealInput.map { Date().timeIntervalSince($0) } ?? 99
+        let sameApp = NSWorkspace.shared.frontmostApplication?.processIdentifier == pause.app
+        if idle >= 2.5 && sameApp && !ToolRouter.screenLocked() && !IsSecureEventInputEnabled() {
+            resumeFromPause()
+        }
+    }
+
+    /// `/resume` (or ⌥⌘R) while paused.
+    func resumeFromPause() {
+        guard pause.isPaused else { return }
+        pause.set(false)
+        pauseTimer?.invalidate()
+        pauseTimer = nil
+        cursor.state = .idle
+        onPaused?(false)
+    }
+
+    // MARK: Limits
+
+    private func limitReached(_ why: String, session: AgentSession) {
+        guard isRunning, self.session === session, limitReason == nil else { return }
+        limitReason = why
+        onStep?("Stopping: \(why)")
+        // Claude gets a few seconds to call finish; otherwise Pill ends the task itself.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
+            guard let self, self.isRunning, self.session === session else { return }
+            self.finish("Stopped: \(why). /log shows what was done; /resume continues.", success: false, outcome: "limit")
+        }
+    }
+
+    private func record(outcome: String, summary: String) {
+        TaskStore.add(.init(id: router?.taskID ?? "-", goal: goal, started: started, ended: Date(), outcome: outcome,
+                            summary: summary, steps: steps, sessionID: sessionID))
     }
 
     /// The hotkey: stop now and say so.
@@ -179,7 +286,10 @@ final class AgentController {
         onDone?("Stopped (\(RealInputMonitor.panicDescription)).", false)
     }
 
-    private func finish(_ text: String, success: Bool) {
+    private func finish(_ text: String, success: Bool, outcome: String? = nil) {
+        guard isRunning else { return }
+        let out = outcome ?? (success ? "done" : limitReason != nil ? "limit" : pause.isPaused ? "paused" : "failed")
+        record(outcome: out, summary: text)
         tearDown()
         cursor.state = success ? .done : .error
         // Leave the ring up long enough to read, then fade.
@@ -189,6 +299,9 @@ final class AgentController {
 
     private func tearDown() {
         let started = Date()
+        pause.set(false)
+        pauseTimer?.invalidate()
+        pauseTimer = nil
         router?.cancel()                    // no more events, approvals or questions
         pendingApproval?(.stopped)
         pendingQuestion?(nil)
@@ -209,7 +322,10 @@ final class AgentController {
 
     /// One line for the pill, from a tool call.
     private func describe(_ tool: String, _ args: [String: Any], _ result: ToolResult, app: String?) {
-        guard isRunning, !result.isError else { return }
+        guard isRunning else { return }
+        steps += 1
+        onProgress?(steps, 30)
+        guard !result.isError else { return }
         switch tool {
         case "observe": onStep?("Looking at \(app ?? "the window")…")
         case "highlight", "move":
@@ -224,5 +340,31 @@ final class AgentController {
         case "app": onStep?("\((args["action"] as? String ?? "").capitalized) \(args["name"] as? String ?? args["bundle_id"] as? String ?? "")")
         default: break
         }
+    }
+}
+
+/// Whether you've taken over, readable from the action queue.
+final class PauseState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var paused = false
+    private(set) var app: pid_t?
+
+    var isPaused: Bool { lock.lock(); defer { lock.unlock() }; return paused }
+
+    func set(_ on: Bool, app: pid_t? = nil) {
+        lock.lock()
+        paused = on
+        self.app = on ? app : nil
+        lock.unlock()
+    }
+
+    /// Blocks (off the main thread) while paused or the screen is locked; false after `limit` seconds.
+    func waitUntilResumed(limit: TimeInterval) -> Bool {
+        let deadline = Date().addingTimeInterval(limit)
+        while isPaused || ToolRouter.screenLocked() {
+            if Date() > deadline { return false }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        return true
     }
 }

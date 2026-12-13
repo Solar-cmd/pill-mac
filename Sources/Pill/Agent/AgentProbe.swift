@@ -1,7 +1,8 @@
 import AppKit
 import UniformTypeIdentifiers
 
-// Phase 0 probes: `Pill --agentprobe <timeout-default|timeout-raised|image|resume|pointer>`.
+// Phase 0 probes, a manual diagnostic run only from the command line:
+// `Pill --agentprobe <timeout-default|timeout-raised|image|resume|pointer|pointer-textedit|keys-textedit|observe-textedit>`.
 // Each answers one question about the installed CLI or macOS with evidence, then exits.
 // Only Pill's own test window is ever acted on.
 extension AppDelegate {
@@ -12,7 +13,7 @@ extension AppDelegate {
             case "pointer-textedit": await self.probePointerTextEdit()
             case "keys-textedit": await self.probeKeysTextEdit()
             case "observe-textedit":
-                guard let te = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.TextEdit").first else { exit(1) }
+                guard let te = NSRunningApplication.textEdit else { exit(1) }
                 let snap = await Task.detached { try? Perception.snapshot(AgentTarget(pid: te.processIdentifier), maxElements: 60) }.value
                 print("PROBE textedit window=\(snap?.windowTitle ?? "-")")
                 for (i, e) in (snap?.elements ?? []).enumerated() { print("PROBE textedit e\(i + 1) \(e.info.json(id: ""))") }
@@ -117,7 +118,7 @@ extension AppDelegate {
     /// TextEdit's process only. Reports whether it landed, moved the pointer, or changed apps.
     @MainActor
     func probePointerTextEdit() async {
-        guard let te = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.TextEdit").first else { exit(1) }
+        guard let te = NSRunningApplication.textEdit else { exit(1) }
         let target = AgentTarget(pid: te.processIdentifier)
         let read = { await Task.detached { try? Perception.snapshot(target, maxElements: 80) }.value?
             .elements.first { $0.info.detail == "bold" }?.info }
@@ -204,7 +205,7 @@ extension AppDelegate {
     /// then key events posted to its process. Reads the document after each.
     @MainActor
     func probeKeysTextEdit() async {
-        guard let te = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.TextEdit").first else {
+        guard let te = NSRunningApplication.textEdit else {
             print("PROBE keys no-textedit"); exit(1)
         }
         let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "-"

@@ -49,12 +49,14 @@ final class AppState: ObservableObject {
     /// Typing reaches the pill while the app you're in keeps its focus (kept across conversations).
     var keysWithoutFocus = false
     var onEscape: (() -> Void)?
-    /// Starts an agent task (/point); returns false if one is already running.
+    /// Starts an agent task (/work); returns false if one is already running.
     var onAgentTask: ((AgentMode, String) -> Bool)?
     /// Stops a running agent task (a new message, closing the pill).
     var onStopAgent: (() -> Void)?
     /// Whether an agent task is running (Esc stops it instead of closing the pill).
     var agentRunning: () -> Bool = { false }
+    /// `/resume`: continues the last unfinished task; returns an error to show, or nil.
+    var onResumeAgent: (() -> String?)?
     /// What Claude is waiting on the user for, shown as a row in the pill.
     @Published var prompt: AgentPrompt?
     var onApprovalAnswer: ((Approval.Answer) -> Void)?
@@ -347,8 +349,14 @@ final class AppState: ObservableObject {
             }
         }
 
-        for (word, mode) in [("/point", AgentMode.point), ("/do", AgentMode.do)] where q == word || q.hasPrefix(word + " ") {
-            startAgent(mode, goal: q.dropFirst(word.count).trimmingCharacters(in: .whitespaces))
+        if q == "/resume" {
+            if let why = onResumeAgent?() { error = why; return }
+            isLoading = true
+            footnote = "Resuming · Esc stops"
+            return
+        }
+        if q == "/work" || q.hasPrefix("/work ") {
+            startAgent(.work, goal: q.dropFirst("/work".count).trimmingCharacters(in: .whitespaces))
             return
         }
         if q == "/screen" || q.hasPrefix("/screen ") {

@@ -6,8 +6,7 @@ import CoreGraphics
 /// It only listens (a tap can't change or drop events), and only runs while a task does, so
 /// nothing is watching while Claude is idle.
 ///
-/// Phase 1 uses it for the panic hotkey. From Phase 2 a real click or key also pauses the task:
-/// the user has taken over.
+/// It catches the panic hotkey, and a real click or key pauses the task: the user has taken over.
 final class RealInputMonitor: @unchecked Sendable {
     enum Kind: Equatable {
         case own      // Pill made it
@@ -34,7 +33,8 @@ final class RealInputMonitor: @unchecked Sendable {
     }
 
     var onPanic: (() -> Void)?
-    var onRealInput: (() -> Void)?
+    /// The user pressed a key (true) or clicked/scrolled (false).
+    var onRealInput: ((_ isKey: Bool) -> Void)?
     /// When the user last pressed a key, clicked or scrolled (not counting Pill's own events).
     private(set) var lastRealInput: Date?
     private(set) var ownEventsSeen = 0
@@ -86,7 +86,7 @@ final class RealInputMonitor: @unchecked Sendable {
         case .panic: onPanic?()
         case .real:
             lastRealInput = Date()
-            onRealInput?()
+            onRealInput?(type == .keyDown)
         case .other: break
         }
     }

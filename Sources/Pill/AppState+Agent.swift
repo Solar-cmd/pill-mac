@@ -9,16 +9,14 @@ enum AgentPrompt: Equatable {
 /// Agent tasks in the pill: the step line, approvals, questions, stopping.
 extension AppState {
     func startAgent(_ mode: AgentMode, goal: String) {
-        let word = mode == .point ? "/point" : "/do"
         guard !goal.isEmpty else {
-            error = mode == .point ? "Ask what to point at, e.g. /point where do I export this?"
-                                   : "Say what to do, e.g. /do make the title bold"
+            error = "Say what you need, e.g. /work where do I export this? or /work make the title bold"
             return
         }
-        guard isOnline else { error = "\(word) needs Claude, and you're offline."; return }
+        guard isOnline else { error = "/work needs Claude, and you're offline."; return }
         guard onAgentTask?(mode, goal) == true else { error = "Claude is already working on something."; return }
         isLoading = true
-        footnote = mode == .point ? "Pointing" : "Doing · Esc stops"
+        footnote = "Working · Esc stops"
     }
 
     /// The task's current step, shown as the answer line while it runs.
@@ -33,13 +31,23 @@ extension AppState {
         isLoading = false
         if success {
             answer = text
-            footnote = footnote == "Pointing" ? "Pointed by Claude" : "Done by Claude · /log shows each step"
+            footnote = "Done by Claude · /log shows each step"
         } else {
             answer = ""
             footnote = nil
             error = text
         }
         selectMessage()
+    }
+
+    func agentPaused(_ paused: Bool) {
+        guard isLoading else { return }
+        answer = paused ? "Paused: you're in control. Claude carries on 2.5 s after you stop." : "Carrying on…"
+    }
+
+    func agentProgress(_ step: Int, of limit: Int) {
+        guard isLoading else { return }
+        footnote = "Working · step \(step) of \(limit) max · Esc stops"
     }
 
     func showApproval(_ a: Approval) {

@@ -2,48 +2,6 @@ import AppKit
 import ApplicationServices
 import Carbon.HIToolbox
 
-/// An approval the pill shows: "Claude wants to click “Export” in Keynote".
-struct Approval {
-    enum Answer { case allow, always, deny, timeout, stopped }
-
-    let action: String        // "click “Export”"
-    let appName: String
-    let reason: String
-    let risk: Policy.Risk
-    let alwaysable: Bool
-
-    var title: String { "Claude wants to \(action) in \(appName)" }
-}
-
-/// Saved "always allow" rules (UserDefaults). `/allow` lists and revokes them.
-enum AllowRules {
-    private static let key = "agentAllowRules"
-    static var all: Set<String> { Set(UserDefaults.standard.stringArray(forKey: key) ?? []) }
-    static func add(_ rule: String) { UserDefaults.standard.set(Array(all.union([rule])).sorted(), forKey: key) }
-    static func remove(_ rule: String) { UserDefaults.standard.set(Array(all.subtracting([rule])).sorted(), forKey: key) }
-    static func clear() { UserDefaults.standard.removeObject(forKey: key) }
-
-    /// "Any action in TextEdit", "type in TextEdit (“Name”)".
-    static func describe(_ rule: String) -> String {
-        let p = rule.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
-        guard p.count == 3 else { return rule }
-        let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: p[0])
-            .map { FileManager.default.displayName(atPath: $0.path).replacingOccurrences(of: ".app", with: "") } ?? p[0]
-        if p[1] == "any" { return "Any action in \(app)" }
-        let kind = p[1].replacingOccurrences(of: "app_", with: "").replacingOccurrences(of: "_", with: " ")
-        return p[2] == "*" ? "\(kind) in \(app)" : "\(kind) “\(p[2])” in \(app)"
-    }
-}
-
-/// What one tool call decided, for the audit log.
-final class CallNote: @unchecked Sendable {
-    var target = ""
-    var risk = ""
-    var decision = "allow"
-    var approver = "policy"
-    var extra: [String: Any] = [:]
-}
-
 // The action tools. They run one at a time on the router's mutation queue, so they can wait
 // (for an approval, for the screen to settle) without holding up anything else.
 extension ToolRouter {
@@ -90,6 +48,13 @@ extension ToolRouter {
 
     /// Runs the policy, asking the user when it says so. Returns an error to send Claude, or nil to go ahead.
     func gate(_ r: Policy.Request, action: String, note: CallNote) -> ToolError? {
+        if isCancelled { return ToolError("the task was stopped") }
+        // You took over: hold here until you let go (or give up after 20 s).
+        guard waitWhilePaused() else {
+            note.decision = "held"
+            note.approver = "user-took-over"
+            return ToolError("paused: the user took over and is still using the computer; call finish now with what's done so far (they can say /resume)")
+        }
         if isCancelled { return ToolError("the task was stopped") }
         note.target = [r.appName, r.element.map { "\($0.role.replacingOccurrences(of: "AX", with: "")) “\($0.label)”" }, r.combo]
             .compactMap { $0 }.joined(separator: " · ")
@@ -207,7 +172,7 @@ extension ToolRouter {
     /// Brings the app forward, waits for the user to be idle, clicks with tagged events, and
     /// puts the pointer back where it was. Only after the user approved it.
     private func pointerClick(at p: CGPoint, count: Int, target t: AgentTarget, note: CallNote) -> ToolResult {
-        guard let app = t.app else { return .error(ToolError("the app is no longer running")) }
+        guard t.app != nil else { return .error(ToolError("the app is no longer running")) }
         note.extra["method"] = "pointer"
         let before = try? Perception.snapshot(t, maxElements: 300)
         bringForward(t)
@@ -673,20 +638,5 @@ extension ToolRouter {
     func setCursor(_ state: CursorState) {
         guard let cursor else { return }
         DispatchQueue.main.async { MainActor.assumeIsolated { if cursor.isShown { cursor.state = state } } }
-    }
-}
-
-/// A value set once from any thread.
-final class Box<T>: @unchecked Sendable {
-    private let lock = NSLock()
-    private var set = false
-    private(set) var value: T
-    init(_ v: T) { value = v }
-    func setOnce(_ v: T) -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        guard !set else { return false }
-        set = true
-        value = v
-        return true
     }
 }

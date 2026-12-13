@@ -13,7 +13,7 @@ struct ToolSpec {
         let help: String
     }
 
-    /// Whether the tool changes anything. Mutating calls run one at a time and, from Phase 2,
+    /// Whether the tool changes anything. Mutating calls run one at a time and
     /// go through the policy engine; read-only calls may run alongside each other.
     let mutates: Bool
     let name: String

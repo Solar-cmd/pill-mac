@@ -60,3 +60,10 @@ final class AgentTestWindow: NSWindow {
         orderFrontRegardless()
     }
 }
+
+extension NSRunningApplication {
+    /// TextEdit, if it's running: the one outside app the scripted tests and probes may act in.
+    static var textEdit: NSRunningApplication? {
+        runningApplications(withBundleIdentifier: "com.apple.TextEdit").first
+    }
+}

@@ -7,12 +7,12 @@ import ApplicationServices
 /// Shared across queues on purpose: its settings are fixed before a task starts, and the
 /// element registry locks itself.
 final class ToolRouter: ToolProvider, @unchecked Sendable {
-    /// The tools a task may use. `/point` gets only the read-only ones, so it can't click
+    /// The tools a task may use. Point mode (self-tests) gets only the read-only ones, so it can't click
     /// even if the model asks: the server doesn't list or run anything else.
     static let pointTools: Set<String> = ["observe", "move", "highlight", "wait", "checkpoint", "finish"]
     /// Phase 0's bridge test: observe, one verified click, finish.
     static let clickTestTools: Set<String> = ["observe", "click", "finish"]
-    /// `/do`: pointing plus actions, every one of them through `Policy`.
+    /// `/work`: pointing plus actions, every one of them through `Policy`.
     static let doTools: Set<String> = pointTools.union(["click", "type", "key", "scroll", "app", "ask"])
 
     var allowed = ToolRouter.pointTools
@@ -40,11 +40,26 @@ final class ToolRouter: ToolProvider, @unchecked Sendable {
     var _step = 0
     var _retarget: AgentTarget?
     var _wake: (() -> Void)?
+    var _watchdog = Watchdog()
+    var _limit: String?
+
+    /// Starts loop and budget tracking over, clearing any limit already hit.
+    func resetWatchdog(maxSteps: Int? = nil) {
+        lock.withLock {
+            _watchdog = Watchdog()
+            if let maxSteps { _watchdog.maxSteps = maxSteps }
+            _limit = nil
+        }
+    }
+    /// A budget ran out or the task is looping: Claude gets one chance to finish.
+    var onLimit: ((String) -> Void)?
+    /// Holds actions while the user has taken over (returns false if it gave up waiting).
+    var waitWhilePaused: () -> Bool = { true }
     /// Draws where the agent is looking or acting; tests may run without one.
     var cursor: AgentCursor?
     var onFinish: ((_ summary: String, _ success: Bool) -> Void)?
     var onCheckpoint: ((String) -> Void)?
-    /// Every call, for the self-tests and (from Phase 2) the audit log.
+    /// Every call, for the self-tests and the audit log.
     var onCall: ((_ tool: String, _ arguments: [String: Any], _ result: ToolResult) -> Void)?
 
     let registry = ElementRegistry()
@@ -134,6 +149,10 @@ final class ToolRouter: ToolProvider, @unchecked Sendable {
         let note = CallNote()
         var result: ToolResult
         if isCancelled { return .error(ToolError("the task was stopped")) }
+        if let limit = limitBefore(spec.name) {
+            onLimit?(limit)
+            return .error(ToolError("\(limit); call finish now with what's done so far"))
+        }
         switch spec.name {
         case "move", "highlight":
             result = await point(spec.name, arguments)
@@ -148,6 +167,13 @@ final class ToolRouter: ToolProvider, @unchecked Sendable {
             }
         }
         let ms = Int(Date().timeIntervalSince(start) * 1000)
+        let argsKey = (try? JSONSerialization.data(withJSONObject: arguments, options: [.sortedKeys]))
+            .flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        let changed = ((try? JSONSerialization.jsonObject(with: Data(result.text.utf8))) as? [String: Any])
+            .flatMap { $0["changed"] as? [String: Any] }?["any"] as? Bool
+        if let tripped = recordCall(spec, argsKey: argsKey, isError: result.isError, changed: changed, image: result.imageJPEG != nil) {
+            onLimit?(tripped)
+        }
         audit?.write(.init(task: taskID, step: nextStep(), tool: spec.name, target: note.target, risk: note.risk,
                            decision: spec.mutates ? note.decision : "n/a", approver: spec.mutates ? note.approver : "-",
                            result: result.isError ? result.text : "ok", ms: ms, extra: note.extra))
@@ -157,6 +183,23 @@ final class ToolRouter: ToolProvider, @unchecked Sendable {
         }
         onCall?(spec.name, arguments, result)
         return result
+    }
+
+    /// Why this call may not run (a budget is spent, or the task was looping).
+    private func limitBefore(_ tool: String) -> String? {
+        lock.lock(); defer { lock.unlock() }
+        guard tool != "finish" else { return nil }
+        let limit = _limit ?? _watchdog.check(tool: tool)
+        if _limit == nil { _limit = limit }
+        return limit
+    }
+
+    private func recordCall(_ spec: ToolSpec, argsKey: String, isError: Bool, changed: Bool?, image: Bool) -> String? {
+        lock.lock(); defer { lock.unlock() }
+        let tripped = _watchdog.record(tool: spec.name, argsKey: argsKey, mutating: spec.mutates, isError: isError,
+                                       changedAnything: changed, image: image)
+        if let tripped, _limit == nil { _limit = tripped }
+        return tripped
     }
 
     private func run(_ name: String, _ args: [String: Any], _ note: CallNote) -> ToolResult {

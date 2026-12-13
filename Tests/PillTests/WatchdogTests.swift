@@ -1,0 +1,52 @@
+import Foundation
+import Testing
+@testable import Pill
+
+@Test func stepAndTimeLimits() {
+    var w = Watchdog()
+    for i in 0..<30 { _ = w.record(tool: "observe", argsKey: "\(i)", mutating: false, isError: false, changedAnything: nil, image: false) }
+    #expect(w.check(tool: "click")?.contains("30 steps") == true)
+    #expect(w.check(tool: "finish") == nil)
+    let old = Watchdog(started: Date().addingTimeInterval(-241))
+    #expect(old.check(tool: "observe")?.contains("time limit") == true)
+    #expect(Watchdog().check(tool: "observe") == nil)
+}
+
+@Test func imageLimit() {
+    var w = Watchdog()
+    var why: String?
+    for _ in 0..<16 { why = w.record(tool: "observe", argsKey: "", mutating: false, isError: false, changedAnything: nil, image: true) }
+    #expect(why?.contains("image limit") == true)
+}
+
+@Test func consecutiveFailures() {
+    var w = Watchdog()
+    #expect(w.record(tool: "click", argsKey: "a", mutating: true, isError: true, changedAnything: nil, image: false) == nil)
+    #expect(w.record(tool: "click", argsKey: "b", mutating: true, isError: true, changedAnything: nil, image: false) == nil)
+    #expect(w.record(tool: "click", argsKey: "c", mutating: true, isError: true, changedAnything: nil, image: false)?.contains("3 actions in a row failed") == true)
+    var ok = Watchdog()
+    _ = ok.record(tool: "click", argsKey: "a", mutating: true, isError: true, changedAnything: nil, image: false)
+    _ = ok.record(tool: "click", argsKey: "b", mutating: true, isError: true, changedAnything: nil, image: false)
+    #expect(ok.record(tool: "observe", argsKey: "", mutating: false, isError: false, changedAnything: nil, image: false) == nil)   // success resets
+    #expect(ok.record(tool: "click", argsKey: "c", mutating: true, isError: true, changedAnything: nil, image: false) == nil)
+}
+
+@Test func sameActionThreeTimes() {
+    var w = Watchdog()
+    #expect(w.record(tool: "click", argsKey: "e1", mutating: true, isError: false, changedAnything: true, image: false) == nil)
+    #expect(w.record(tool: "click", argsKey: "e1", mutating: true, isError: false, changedAnything: true, image: false) == nil)
+    #expect(w.record(tool: "click", argsKey: "e1", mutating: true, isError: false, changedAnything: true, image: false)?.contains("same action") == true)
+    var v = Watchdog()
+    _ = v.record(tool: "click", argsKey: "e1", mutating: true, isError: false, changedAnything: true, image: false)
+    _ = v.record(tool: "click", argsKey: "e2", mutating: true, isError: false, changedAnything: true, image: false)
+    #expect(v.record(tool: "click", argsKey: "e1", mutating: true, isError: false, changedAnything: true, image: false) == nil)
+}
+
+@Test func nothingChanging() {
+    var w = Watchdog()
+    for i in 0..<3 { #expect(w.record(tool: "click", argsKey: "e\(i)", mutating: true, isError: false, changedAnything: false, image: false) == nil) }
+    #expect(w.record(tool: "click", argsKey: "e9", mutating: true, isError: false, changedAnything: false, image: false)?.contains("changed nothing") == true)
+    var v = Watchdog()
+    for i in 0..<3 { _ = v.record(tool: "click", argsKey: "e\(i)", mutating: true, isError: false, changedAnything: false, image: false) }
+    #expect(v.record(tool: "type", argsKey: "x", mutating: true, isError: false, changedAnything: nil, image: false) == nil)   // unknown counts as change
+}
