@@ -14,18 +14,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var lastTick: CFTimeInterval = 0
     private var pillSize = Metrics.emptySize
     private var pillTopLeft = NSPoint.zero
+    private var settledFrames = 0
+    private var mouseMonitor: Any?
+    private var termSource: DispatchSourceSignal?
     private var followCursor = true
     private let cursorGap = CGSize(width: 18, height: 16)   // pill corner offset from the pointer
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         installEditMenu()
+        LocalRunner.killStrayServers()   // left over from a force-quit
+        // `kill` / `pkill` from Terminal: clean up child processes before exiting.
+        signal(SIGTERM, SIG_IGN)
+        let src = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+        src.setEventHandler { [weak self] in
+            self?.state.claude.discardWarm()
+            self?.state.local.shutdown()
+            exit(0)
+        }
+        src.resume()
+        termSource = src
 
         panel = PillPanel()
         panel.onCancel = { [weak self] in self?.hide() }
         state.onEscape = { [weak self] in self?.hide() }
         state.onSettingsChanged = { [weak self] in self?.applySettings() }
 
-        host = NSHostingView(rootView: PillView(state: state) { [weak self] size in self?.pillSize = size })
+        host = NSHostingView(rootView: PillView(state: state) { [weak self] size in
+            self?.pillSize = size
+            self?.wakeTracking()
+        })
         host.sizingOptions = []
         panel.contentView = host
         // Fixed transparent canvas: only the pill inside it animates.
@@ -36,6 +53,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         link.add(to: .main, forMode: .common)
         link.isPaused = true
         displayLink = link
+        // Mouse movement can be watched without any permission; it resumes tracking after a pause.
+        mouseMonitor = NSEvent.addGlobalMonitorForEvents(
+            matching: [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
+        ) { [weak self] _ in self?.wakeTracking() }
 
         doubleShift.onTrigger = { [weak self] in self?.toggle() }
         doubleShift.start()
@@ -51,6 +72,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        state.claude.discardWarm()
         state.local.shutdown()
     }
 
@@ -85,7 +107,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func present(focus takeFocus: Bool = true) {
         state.reset()
         state.isShown = false
+        pillSize = Metrics.emptySize           // don't place using the previous answer's size
         updatePlacement(snap: true)
+        // Draw the empty pill before the window appears, and keep the window invisible until
+        // then, so the previous pill's last frame can't flash on screen.
+        panel.alphaValue = 0
+        host.layoutSubtreeIfNeeded()
+        panel.displayIfNeeded()
         if takeFocus {
             panel.makeKeyAndOrderFront(nil)
             panel.makeFirstResponder(state.textView)
@@ -93,7 +121,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             panel.orderFrontRegardless()   // self-test: never take the user's keyboard
         }
         displayLink?.isPaused = !followCursor
+        state.prepare()   // start Claude (or the local model) while you type
         DispatchQueue.main.async {
+            self.panel.alphaValue = 1
             withAnimation(.spring(response: 0.38, dampingFraction: 0.8)) { self.state.isShown = true }
         }
     }
@@ -105,9 +135,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func hide() {
         state.cancel()
+        state.idle()
         withAnimation(.easeIn(duration: 0.14)) { state.isShown = false }
         after(0.15) {
             guard !self.state.isShown else { return }
+            // Clear and redraw while invisible, so the window holds an empty frame, not the old answer.
+            self.state.reset()
+            self.host.layoutSubtreeIfNeeded()
+            self.panel.displayIfNeeded()
             self.panel.orderOut(nil)
             self.displayLink?.isPaused = true
         }
@@ -118,13 +153,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func tick(_ link: CADisplayLink) {
         let dt = lastTick == 0 ? 1.0 / 60 : min(link.timestamp - lastTick, 0.1)
         lastTick = link.timestamp
-        updatePlacement(snap: false, dt: dt)
+        let settled = updatePlacement(snap: false, dt: dt)
+        // Once the pill has caught up and stayed put, stop per-frame work until the mouse moves.
+        settledFrames = settled ? settledFrames + 1 : 0
+        if settledFrames > 20 { link.isPaused = true }
+    }
+
+    private func wakeTracking() {
+        guard followCursor, panel != nil, panel.isVisible, let link = displayLink, link.isPaused else { return }
+        settledFrames = 0
+        lastTick = 0
+        link.isPaused = false
     }
 
     /// Eases the pill's own top-left corner toward a spot just off the pointer. Near the right
     /// or bottom edge it switches to the other side of the pointer; because only this one point
     /// is eased, the switch is a smooth slide rather than a jump. The pill always stays on screen.
-    private func updatePlacement(snap: Bool, dt: CFTimeInterval = 1.0 / 60) {
+    @discardableResult
+    private func updatePlacement(snap: Bool, dt: CFTimeInterval = 1.0 / 60) -> Bool {
         let mouse = NSEvent.mouseLocation
         let screen = NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main
         let vf = screen?.visibleFrame ?? .zero
@@ -163,6 +209,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let origin = NSPoint(x: ((pillTopLeft.x - m) * px).rounded() / px,
                              y: ((pillTopLeft.y + m - Metrics.canvasSize.height) * px).rounded() / px)
         if origin != panel.frame.origin { panel.setFrameOrigin(origin) }
+        return pillTopLeft.x == left && pillTopLeft.y == top
     }
 
     private func applySettings() {
@@ -186,10 +233,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.snapshot("1-empty", dir)
             self.state.textView?.string = question
             self.state.inputEdited(question)
-            self.after(0.4) {
+            let typingDelay = ProcessInfo.processInfo.environment["PILL_TYPING_DELAY"].flatMap(Double.init) ?? 0.4
+            self.after(typingDelay) {
                 self.snapshot("2-typed", dir)
                 let started = Date()
                 self.state.submit(forceLocal: forceLocal)
+                var ttft: AnyCancellable?
+                ttft = self.state.$answer.filter { !$0.isEmpty }.first().sink { _ in
+                    print("SELFTEST first-word=\(String(format: "%.2f", Date().timeIntervalSince(started)))s")
+                    _ = ttft
+                }
                 self.after(0.3) { self.snapshot("3-thinking", dir) }
                 self.selfTestWatch = Timer.publish(every: 0.25, on: .main, in: .common).autoconnect()
                     .filter { _ in !self.state.isLoading && self.state.hasAnswer }.first().sink { _ in
@@ -218,6 +271,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                             self.snapshot("6-followup", dir)
                                             print("SELFTEST history=\(self.state.history.count)")
                                             print("SELFTEST followup=\(self.state.error ?? self.state.answer)")
+                                            self.state.claude.discardWarm()
                                             self.state.local.shutdown()
                                             exit(0)
                                         }
@@ -229,6 +283,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         print("SELFTEST footnote=\(self.state.footnote ?? "-")")
                         print("SELFTEST error=\(self.state.error ?? "-")")
                         print("SELFTEST answer=\(self.state.answer)")
+                        self.state.claude.discardWarm()
                         self.state.local.shutdown()
                         exit(0)
                     }

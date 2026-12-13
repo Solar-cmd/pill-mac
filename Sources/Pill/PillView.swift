@@ -27,9 +27,31 @@ enum Metrics {
         CGSize(width: minInner + hPad * 2, height: ceil(lineHeight) + vPad * 2)
     }
 
+    // Layout runs several times per streamed update; cache measurements (bounded).
+    private static var widthCache: [String: CGFloat] = [:]
+    private static var heightCache: [String: CGFloat] = [:]
+
+    private static func cached(_ cache: inout [String: CGFloat], _ key: String, _ make: () -> CGFloat) -> CGFloat {
+        if let v = cache[key] { return v }
+        if cache.count > 256 { cache.removeAll(keepingCapacity: true) }
+        let v = make()
+        cache[key] = v
+        return v
+    }
+
     /// Widest line when laid out without wrapping.
     static func width(_ s: String, font: NSFont) -> CGFloat {
         guard !s.isEmpty else { return 0 }
+        return cached(&widthCache, "\(font.pointSize)|\(s)") { measureWidth(s, font: font) }
+    }
+
+    static func height(_ s: String, font: NSFont, width: CGFloat, lineSpacing: CGFloat = 0) -> CGFloat {
+        cached(&heightCache, "\(font.pointSize)|\(width)|\(lineSpacing)|\(s)") {
+            measureHeight(s, font: font, width: width, lineSpacing: lineSpacing)
+        }
+    }
+
+    private static func measureWidth(_ s: String, font: NSFont) -> CGFloat {
         let r = (s as NSString).boundingRect(
             with: CGSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude),
             options: [.usesLineFragmentOrigin],
@@ -38,7 +60,7 @@ enum Metrics {
     }
 
     /// Height when wrapped to `width`, measured the same way NSTextView lays it out.
-    static func height(_ s: String, font: NSFont, width: CGFloat, lineSpacing: CGFloat = 0) -> CGFloat {
+    private static func measureHeight(_ s: String, font: NSFont, width: CGFloat, lineSpacing: CGFloat) -> CGFloat {
         let lm = NSLayoutManager()
         guard !s.isEmpty else { return ceil(lm.defaultLineHeight(for: font)) }
         let para = NSMutableParagraphStyle()
@@ -193,9 +215,7 @@ struct PillView: View {
     }
 
     private var answerLabel: some View {
-        let attributed = (try? AttributedString(
-            markdown: answerText,
-            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(answerText)
+        let attributed = MarkdownCache.render(answerText)
         return Text(attributed)
             .font(.system(size: 15))
             .lineSpacing(Metrics.answerLineSpacing)
@@ -395,5 +415,20 @@ struct PillTextField: NSViewRepresentable {
             }
             return false
         }
+    }
+}
+
+/// Inline-markdown parsing of the answer, remembered for the last text (layout asks repeatedly).
+enum MarkdownCache {
+    private static var lastText = ""
+    private static var lastValue = AttributedString("")
+
+    static func render(_ text: String) -> AttributedString {
+        if text == lastText { return lastValue }
+        lastText = text
+        lastValue = (try? AttributedString(
+            markdown: text,
+            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
+        return lastValue
     }
 }

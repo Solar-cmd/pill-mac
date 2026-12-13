@@ -35,10 +35,26 @@ final class LocalRunner {
         task = nil
     }
 
+    /// Load the model in the background so the first offline answer doesn't wait for it.
+    func warmUp() {
+        guard Self.isInstalled, task == nil else { return }
+        Task { [weak self] in try? await self?.ensureServer() }
+    }
+
     func shutdown() {
         cancel()
         if let s = server, s.isRunning { s.terminate() }
         server = nil
+        Self.killStrayServers()
+    }
+
+    /// Stops any model server Pill left running (e.g. after Pill was force-quit).
+    static func killStrayServers() {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
+        p.arguments = ["-f", "llama-server -m \(modelPath)"]
+        try? p.run()
+        p.waitUntilExit()
     }
 
     /// Callbacks arrive on the main queue; `onFinish` is called once (unless cancelled).

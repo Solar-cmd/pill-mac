@@ -53,28 +53,32 @@ final class ClaudeRunner {
         return nil
     }
 
+    /// A `claude` process started ahead of time and waiting on stdin, so a question skips
+    /// the CLI's ~0.5-0.9 s startup. Keyed by the settings it was launched with.
+    private struct Warm { let process: Process; let stdin: Pipe; let stdout: Pipe; let stderr: Pipe; let key: String }
+    private var warm: Warm?
+
     func cancel() {
         generation += 1
         if let p = process, p.isRunning { p.terminate() }
         process = nil
     }
 
-    /// Callbacks are delivered on the main queue. `onFinish(error)` is called exactly once.
-    func run(prompt: String,
-             image: Data? = nil,
-             detailed: Bool = false,
-             model: String,
-             onDelta: @escaping (String) -> Void,
-             onResult: @escaping (String) -> Void,
-             onFinish: @escaping (String?) -> Void) {
-        cancel()
-        let gen = generation
+    /// Start a process for the next question (no-op if a matching one is ready).
+    func prewarm(model: String, detailed: Bool = false) {
+        let key = "\(model)|\(detailed)"
+        if let w = warm, w.key == key, w.process.isRunning { return }
+        discardWarm()
+        warm = try? launch(model: model, detailed: detailed)
+    }
 
-        guard let path = Self.findClaude() else {
-            onFinish("Couldn't find the claude CLI. Install Claude Code and sign in, then try again.")
-            return
-        }
+    func discardWarm() {
+        if let w = warm, w.process.isRunning { w.process.terminate() }
+        warm = nil
+    }
 
+    private func launch(model: String, detailed: Bool) throws -> Warm {
+        guard let path = Self.findClaude() else { throw NSError(domain: "Pill", code: 1) }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: path)
         p.arguments = [
@@ -96,11 +100,45 @@ final class ClaudeRunner {
             .joined(separator: ":")
         p.environment = env
         p.currentDirectoryURL = FileManager.default.temporaryDirectory
-
         let stdin = Pipe(), stdout = Pipe(), stderr = Pipe()
         p.standardInput = stdin
         p.standardOutput = stdout
         p.standardError = stderr
+        try p.run()
+        return Warm(process: p, stdin: stdin, stdout: stdout, stderr: stderr, key: "\(model)|\(detailed)")
+    }
+
+    /// Callbacks are delivered on the main queue. `onFinish(error)` is called exactly once.
+    func run(prompt: String,
+             image: Data? = nil,
+             detailed: Bool = false,
+             model: String,
+             onDelta: @escaping (String) -> Void,
+             onResult: @escaping (String) -> Void,
+             onFinish: @escaping (String?) -> Void) {
+        cancel()
+        let gen = generation
+
+        guard Self.findClaude() != nil else {
+            onFinish("Couldn't find the claude CLI. Install Claude Code and sign in, then try again.")
+            return
+        }
+
+        // Use the pre-started process when it matches; otherwise start one now.
+        let job: Warm
+        let key = "\(model)|\(detailed)"
+        if let w = warm, w.key == key, w.process.isRunning {
+            job = w
+            warm = nil
+        } else {
+            discardWarm()
+            do { job = try launch(model: model, detailed: detailed) } catch {
+                onFinish("Couldn't start claude: \(error.localizedDescription)")
+                return
+            }
+        }
+        let p = job.process
+        process = p
 
         var finished = false
         let finish: (String?) -> Void = { [weak self] err in
@@ -110,10 +148,12 @@ final class ClaudeRunner {
         }
 
         let lines = LineSplitter()
-        stdout.fileHandleForReading.readabilityHandler = { h in
+        job.stdout.fileHandleForReading.readabilityHandler = { h in
             let data = h.availableData
             if data.isEmpty { h.readabilityHandler = nil; return }
             for line in lines.feed(data) {
+                // Cheap pre-check: skip the many non-text events without parsing JSON.
+                guard line.count > 20 else { continue }
                 guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
                       let type = obj["type"] as? String else { continue }
                 if type == "stream_event",
@@ -143,7 +183,7 @@ final class ClaudeRunner {
         }
 
         let errBuf = ErrorBuffer()
-        stderr.fileHandleForReading.readabilityHandler = { h in
+        job.stderr.fileHandleForReading.readabilityHandler = { h in
             let data = h.availableData
             if data.isEmpty { h.readabilityHandler = nil; return }
             errBuf.append(data)
@@ -156,26 +196,23 @@ final class ClaudeRunner {
                 finish(tail.isEmpty ? "Claude didn't answer. Is Claude Code signed in?" : String(tail.suffix(240)))
             }
         }
+        // A pre-started process may have exited while waiting (e.g. signed out).
+        if !p.isRunning { p.terminationHandler?(p) }
 
-        do {
-            try p.run()
-            process = p
-            // One stream-json user message: optional screenshot + the question.
-            var content: [[String: Any]] = []
-            if let image {
-                content.append(["type": "image",
-                                "source": ["type": "base64", "media_type": "image/jpeg",
-                                           "data": image.base64EncodedString()]])
-            }
-            content.append(["type": "text", "text": prompt])
-            let msg: [String: Any] = ["type": "user", "message": ["role": "user", "content": content]]
-            var line = try JSONSerialization.data(withJSONObject: msg)
-            line.append(0x0A)
-            stdin.fileHandleForWriting.write(line)
-            try? stdin.fileHandleForWriting.close()
-        } catch {
-            finish("Couldn't start claude: \(error.localizedDescription)")
+        // One stream-json user message: optional screenshot + the question.
+        var content: [[String: Any]] = []
+        if let image {
+            content.append(["type": "image",
+                            "source": ["type": "base64", "media_type": "image/jpeg",
+                                       "data": image.base64EncodedString()]])
         }
+        content.append(["type": "text", "text": prompt])
+        let msg: [String: Any] = ["type": "user", "message": ["role": "user", "content": content]]
+        if var line = try? JSONSerialization.data(withJSONObject: msg) {
+            line.append(0x0A)
+            try? job.stdin.fileHandleForWriting.write(contentsOf: line)   // throws instead of crashing if it exited
+        }
+        try? job.stdin.fileHandleForWriting.close()
     }
 }
 

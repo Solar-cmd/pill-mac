@@ -21,7 +21,10 @@ final class DoubleShiftDetector {
 
     func start() {
         timer?.invalidate()
-        let t = Timer(timeInterval: 0.015, repeats: true) { [weak self] _ in self?.poll() }
+        // 40 checks/s catches any real tap (taps last 50+ ms); the tolerance lets macOS
+        // batch these wakeups with others to save energy.
+        let t = Timer(timeInterval: 0.025, repeats: true) { [weak self] _ in self?.poll() }
+        t.tolerance = 0.005
         RunLoop.main.add(t, forMode: .common)
         timer = t
     }

@@ -82,7 +82,13 @@ final class AppState: ObservableObject {
 
     init() {
         pathMonitor.pathUpdateHandler = { [weak self] path in
-            DispatchQueue.main.async { self?.isOnline = path.status == .satisfied }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                let online = path.status == .satisfied
+                let changed = online != self.isOnline
+                self.isOnline = online
+                if changed && self.isShown { self.prepare() }
+            }
         }
         pathMonitor.start(queue: DispatchQueue(label: "pill.network"))
     }
@@ -161,6 +167,8 @@ final class AppState: ObservableObject {
     }
 
     func cancel() {
+        deltaBuffer = ""
+        flushScheduled = false
         claude.cancel()
         local.cancel()
         isLoading = false
@@ -171,6 +179,43 @@ final class AppState: ObservableObject {
         input = s
         hintIndex = 0
         if isCommandOutput, !s.isEmpty { clearCommandOutput() }
+    }
+
+    // MARK: Streaming: batch words into ~30 UI updates per second instead of one per token.
+
+    private var deltaBuffer = ""
+    private var flushScheduled = false
+
+    private func appendDelta(_ t: String) {
+        deltaBuffer += t
+        guard !flushScheduled else { return }
+        flushScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0 / 30) { [weak self] in self?.flushDeltas() }
+    }
+
+    private func flushDeltas() {
+        flushScheduled = false
+        guard !deltaBuffer.isEmpty else { return }
+        answer += deltaBuffer
+        deltaBuffer = ""
+    }
+
+    // MARK: Warm-up
+
+    /// Called when the pill opens and after each answer: start what the next message will need.
+    func prepare() {
+        let backend = Settings.backend
+        let willUseLocal = backend == "local" || (backend == "auto" && !isOnline)
+        if willUseLocal {
+            if LocalRunner.isInstalled { local.warmUp() }
+        } else if ProcessInfo.processInfo.environment["PILL_NO_PREWARM"] == nil {
+            claude.prewarm(model: Settings.model, detailed: nextDetailed)
+        }
+    }
+
+    /// Called when the pill closes: don't leave a waiting process around.
+    func idle() {
+        claude.discardWarm()
     }
 
     private func clearCommandOutput() {
@@ -217,6 +262,7 @@ final class AppState: ObservableObject {
             input = ""
             lastSubmitted = nil
             isCommandOutput = true
+            prepare()                    // settings may have changed (model, /long, /local)
             let name = q.dropFirst().split(separator: " ").first.map { $0.lowercased() } ?? ""
             if !["help", "status", ""].contains(name) {
                 let shown = answer
@@ -240,7 +286,7 @@ final class AppState: ObservableObject {
                 prompt: q,
                 history: history.suffix(10).map { ($0.user, $0.assistant) },
                 detailed: detailed,
-                onDelta: { [weak self] t in self?.answer += t },
+                onDelta: { [weak self] t in self?.appendDelta(t) },
                 onFinish: { [weak self] err in self?.finish(err) })
         } else {
             if detailed { footnote = "Detailed" }
@@ -248,10 +294,11 @@ final class AppState: ObservableObject {
                 prompt: withHistory(q),
                 detailed: detailed,
                 model: Settings.model,
-                onDelta: { [weak self] t in self?.answer += t },
+                onDelta: { [weak self] t in self?.appendDelta(t) },
                 onResult: { [weak self] r in
-                    guard let self, self.answer.isEmpty else { return }
-                    self.answer = r
+                    guard let self else { return }
+                    self.flushDeltas()
+                    if self.answer.isEmpty { self.answer = r }
                 },
                 onFinish: { [weak self] err in self?.finish(err) })
         }
@@ -287,10 +334,11 @@ final class AppState: ObservableObject {
                     prompt: prompt,
                     image: jpeg,
                     model: Settings.model,
-                    onDelta: { [weak self] t in self?.answer += t },
+                    onDelta: { [weak self] t in self?.appendDelta(t) },
                     onResult: { [weak self] r in
-                        guard let self, self.answer.isEmpty else { return }
-                        self.answer = r
+                        guard let self else { return }
+                        self.flushDeltas()
+                        if self.answer.isEmpty { self.answer = r }
                     },
                     onFinish: { [weak self] err in self?.finish(err) })
             } catch {
@@ -300,6 +348,7 @@ final class AppState: ObservableObject {
     }
 
     private func finish(_ err: String?) {
+        flushDeltas()
         isLoading = false
         if let err {
             error = err
@@ -309,6 +358,7 @@ final class AppState: ObservableObject {
         }
         pendingQuestion = nil
         selectMessage()
+        if isShown { prepare() }   // ready for the follow-up
     }
 
     /// Select the sent message so typing replaces it with a reply.
