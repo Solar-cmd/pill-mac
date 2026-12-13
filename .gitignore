@@ -1,0 +1,5 @@
+.build/
+Pill.app/
+*.dmg
+.DS_Store
+.swiftpm/

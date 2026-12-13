@@ -1,0 +1,365 @@
+import AppKit
+import Combine
+import Network
+
+enum Settings {
+    private static let d = UserDefaults.standard
+
+    static var hideFromCapture: Bool {
+        get { d.object(forKey: "hideFromCapture") as? Bool ?? true }
+        set { d.set(newValue, forKey: "hideFromCapture") }
+    }
+    static var aboveEverything: Bool {
+        get { d.object(forKey: "aboveEverything") as? Bool ?? true }
+        set { d.set(newValue, forKey: "aboveEverything") }
+    }
+    /// Claude CLI model alias: haiku / sonnet / opus
+    static var model: String {
+        get { d.string(forKey: "model") ?? "sonnet" }
+        set { d.set(newValue, forKey: "model") }
+    }
+    /// auto (Claude, local when offline) / local / claude
+    static var backend: String {
+        get { d.string(forKey: "backend") ?? "auto" }
+        set { d.set(newValue, forKey: "backend") }
+    }
+}
+
+struct SlashCommand {
+    let name: String
+    let args: String
+    let help: String
+    var usage: String { args.isEmpty ? "/\(name)" : "/\(name) \(args)" }
+}
+
+final class AppState: ObservableObject {
+    @Published var input = ""
+    @Published var answer = ""
+    @Published var error: String?
+    @Published var isLoading = false
+    @Published var isShown = false           // drives the open/close animation
+    @Published var hintIndex = 0             // highlighted slash command
+    @Published var flipX = false             // pill sits left of the cursor (near right edge)
+    @Published var flipY = false             // pill sits above the cursor (near bottom edge)
+    @Published var footnote: String?          // e.g. "Qwen3 1.7B · offline"
+    @Published private(set) var isOnline = true
+
+    /// The conversation so far; it lasts while the pill is open.
+    struct Turn { let user: String; let assistant: String }
+    private(set) var history: [Turn] = []
+    private var pendingQuestion: String?
+    /// The text that produced the answer on screen (shown dimmed and pre-selected).
+    @Published private(set) var lastSubmitted: String?
+    /// The answer area is showing a command's result, not a reply from a model.
+    @Published private(set) var isCommandOutput = false
+
+    weak var textView: NSTextView?
+    var onEscape: (() -> Void)?
+    var onSettingsChanged: (() -> Void)?
+
+    let claude = ClaudeRunner()
+    let local = LocalRunner()
+    private let pathMonitor = NWPathMonitor()
+
+    static let commands: [SlashCommand] = [
+        .init(name: "screen", args: "question", help: "ask Claude about your screen"),
+        .init(name: "model", args: "haiku|sonnet|opus", help: "Claude model"),
+        .init(name: "auto", args: "", help: "Claude, local model when offline"),
+        .init(name: "local", args: "", help: "always use the offline model"),
+        .init(name: "claude", args: "", help: "always use Claude"),
+        .init(name: "hide", args: "on|off", help: "hide from screen sharing"),
+        .init(name: "top", args: "on|off", help: "stay above everything"),
+        .init(name: "new", args: "", help: "start a new conversation"),
+        .init(name: "status", args: "", help: "current settings"),
+        .init(name: "quit", args: "", help: "quit Pill"),
+    ]
+
+    init() {
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            DispatchQueue.main.async { self?.isOnline = path.status == .satisfied }
+        }
+        pathMonitor.start(queue: DispatchQueue(label: "pill.network"))
+    }
+
+    var hasAnswer: Bool { !answer.isEmpty || error != nil }
+
+    /// The input still holds the message that was just answered.
+    var showingAnsweredMessage: Bool { hasAnswer && input == lastSubmitted }
+    /// An answer is on screen and a new message is being typed under it.
+    var isComposingReply: Bool { hasAnswer && !isLoading && !isCommandOutput && input != lastSubmitted }
+
+    /// Matching commands while the user is typing a slash command.
+    var commandHints: [SlashCommand] {
+        guard !showingAnsweredMessage, !isLoading, input.hasPrefix("/"), !input.contains("\n") else { return [] }
+        let typed = input.dropFirst().split(separator: " ", maxSplits: 1).first.map(String.init) ?? ""
+        return Self.commands.filter { typed.isEmpty || $0.name.hasPrefix(typed.lowercased()) }
+    }
+
+    var selectedHint: SlashCommand? {
+        let hints = commandHints
+        guard !hints.isEmpty else { return nil }
+        return hints[min(max(hintIndex, 0), hints.count - 1)]
+    }
+
+    /// ↑ / ↓ through the hints (wraps). Returns false when no hints are showing.
+    func moveHint(_ delta: Int) -> Bool {
+        let n = commandHints.count
+        guard n > 0 else { return false }
+        hintIndex = ((min(hintIndex, n - 1) + delta) % n + n) % n
+        return true
+    }
+
+    /// Tab: replace what's typed with the highlighted command.
+    func completeHint() -> Bool {
+        guard let c = selectedHint else { return false }
+        input = "/\(c.name)" + (c.args.isEmpty ? "" : " ")
+        hintIndex = 0
+        return true
+    }
+
+    /// Enter while hints are showing: run complete commands, otherwise complete the highlighted one
+    /// (and run it straight away if it takes no argument).
+    func submitOrComplete() {
+        let typed = input.trimmingCharacters(in: .whitespaces)
+        let isFullCommand = Self.commands.contains { typed == "/\($0.name)" || typed.hasPrefix("/\($0.name) ") }
+        guard !isFullCommand, let c = selectedHint else { submit(); return }
+        if c.args.isEmpty || c.name == "screen" {
+            input = "/\(c.name)"
+            submit()
+        } else {
+            _ = completeHint()
+        }
+    }
+
+    func reset() {
+        cancel()
+        input = ""
+        answer = ""
+        error = nil
+        footnote = nil
+        isLoading = false
+        history = []
+        pendingQuestion = nil
+        lastSubmitted = nil
+        isCommandOutput = false
+    }
+
+    func cancel() {
+        claude.cancel()
+        local.cancel()
+        isLoading = false
+    }
+
+    /// Typing a reply leaves the previous answer on screen (dimmed) until it's sent.
+    func inputEdited(_ s: String) {
+        input = s
+        hintIndex = 0
+        if isCommandOutput, !s.isEmpty { clearCommandOutput() }
+    }
+
+    private func clearCommandOutput() {
+        answer = ""
+        error = nil
+        isCommandOutput = false
+    }
+
+    /// Wraps the new message with the earlier turns so Claude keeps the context.
+    private func withHistory(_ q: String) -> String {
+        guard !history.isEmpty else { return q }
+        let convo = history.suffix(10)
+            .map { "User: \($0.user)\nAssistant: \($0.assistant)" }
+            .joined(separator: "\n\n")
+        return "Our conversation so far:\n\n\(convo)\n\nNew message from the user (reply to this):\n\(q)"
+    }
+
+    func submit(forceLocal: Bool = false) {
+        let q = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty, !showingAnsweredMessage else { return }   // Enter on the old message does nothing
+        cancel()
+        isCommandOutput = false
+        lastSubmitted = input
+        answer = ""
+        error = nil
+        footnote = nil
+
+        if q == "/screen" || q.hasPrefix("/screen ") {
+            let rest = q.dropFirst("/screen".count).trimmingCharacters(in: .whitespaces)
+            askAboutScreen(rest.isEmpty ? "What's on my screen? Point out anything that matters." : rest)
+            return
+        }
+        if q.hasPrefix("/") {
+            runCommand(q)
+            // Back to an empty pill, ready for the next message.
+            input = ""
+            lastSubmitted = nil
+            isCommandOutput = true
+            let name = q.dropFirst().split(separator: " ").first.map { $0.lowercased() } ?? ""
+            if !["help", "status", ""].contains(name) {
+                let shown = answer
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { [weak self] in
+                    guard let self, self.isCommandOutput, self.answer == shown else { return }
+                    self.clearCommandOutput()
+                }
+            }
+            return
+        }
+        pendingQuestion = q
+
+        let backend = Settings.backend
+        let useLocal = forceLocal || backend == "local" || (backend == "auto" && !isOnline)
+
+        isLoading = true
+        if useLocal {
+            footnote = "\(LocalRunner.displayName) · offline"
+            local.run(
+                prompt: q,
+                history: history.suffix(10).map { ($0.user, $0.assistant) },
+                onDelta: { [weak self] t in self?.answer += t },
+                onFinish: { [weak self] err in self?.finish(err) })
+        } else {
+            claude.run(
+                prompt: withHistory(q),
+                model: Settings.model,
+                onDelta: { [weak self] t in self?.answer += t },
+                onResult: { [weak self] r in
+                    guard let self, self.answer.isEmpty else { return }
+                    self.answer = r
+                },
+                onFinish: { [weak self] err in self?.finish(err) })
+        }
+    }
+
+    func copyAnswer() {
+        let text = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        let previous = footnote
+        footnote = "Copied"
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+            if self?.footnote == "Copied" { self?.footnote = previous }
+        }
+    }
+
+    private func askAboutScreen(_ question: String) {
+        guard ScreenGrab.hasPermission else {
+            CGRequestScreenCaptureAccess()   // shows macOS's prompt and lists Pill in System Settings
+            error = "/screen needs Screen Recording permission. Allow Pill in System Settings → Privacy & Security → Screen & System Audio Recording, then reopen Pill."
+            return
+        }
+        isLoading = true
+        footnote = "with screenshot"
+        pendingQuestion = "[shared a screenshot] " + question
+        let prompt = withHistory(question)
+        Task { @MainActor in
+            do {
+                let jpeg = try await ScreenGrab.capture()
+                guard self.isLoading else { return }   // cancelled meanwhile
+                self.claude.run(
+                    prompt: prompt,
+                    image: jpeg,
+                    model: Settings.model,
+                    onDelta: { [weak self] t in self?.answer += t },
+                    onResult: { [weak self] r in
+                        guard let self, self.answer.isEmpty else { return }
+                        self.answer = r
+                    },
+                    onFinish: { [weak self] err in self?.finish(err) })
+            } catch {
+                self.finish("Couldn't capture the screen: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func finish(_ err: String?) {
+        isLoading = false
+        if let err {
+            error = err
+            footnote = nil
+        } else if let q = pendingQuestion {
+            history.append(Turn(user: q, assistant: answer.trimmingCharacters(in: .whitespacesAndNewlines)))
+        }
+        pendingQuestion = nil
+        selectMessage()
+    }
+
+    /// Select the sent message so typing replaces it with a reply.
+    private func selectMessage() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let tv = self.textView, self.showingAnsweredMessage else { return }
+            tv.setSelectedRange(NSRange(location: 0, length: (tv.string as NSString).length))
+        }
+    }
+
+    // MARK: Slash commands
+
+    private func runCommand(_ text: String) {
+        let parts = text.dropFirst().split(separator: " ").map { $0.lowercased() }
+        let name = parts.first ?? ""
+        let arg = parts.count > 1 ? parts[1] : nil
+
+        func onOff(_ current: Bool) -> Bool? {
+            switch arg {
+            case "on", "yes", "true": return true
+            case "off", "no", "false": return false
+            case nil: return !current           // bare command toggles
+            default: return nil
+            }
+        }
+
+        switch name {
+        case "new", "clear":
+            history = []
+            answer = "Started a new conversation."
+        case "help", "":
+            answer = Self.commands.map { "\($0.usage) — \($0.help)" }.joined(separator: "\n")
+        case "model":
+            guard let m = arg, ["haiku", "sonnet", "opus"].contains(m) else {
+                answer = "Use /model haiku, /model sonnet or /model opus. Now: \(Settings.model.capitalized)."
+                return
+            }
+            Settings.model = m
+            if Settings.backend == "local" { Settings.backend = "auto" }
+            answer = "Using Claude \(m.capitalized)."
+        case "auto":
+            Settings.backend = "auto"
+            answer = "Using Claude, and \(LocalRunner.displayName) when you're offline."
+        case "local":
+            Settings.backend = "local"
+            answer = LocalRunner.isInstalled
+                ? "Using \(LocalRunner.displayName) offline for every question. /auto to switch back."
+                : "Switched to local, but the offline model isn't installed yet."
+        case "claude":
+            Settings.backend = "claude"
+            answer = "Using Claude for every question, even offline."
+        case "hide":
+            guard let v = onOff(Settings.hideFromCapture) else { answer = "Use /hide on or /hide off."; return }
+            Settings.hideFromCapture = v
+            onSettingsChanged?()
+            answer = v ? "Hidden from screenshots and screen sharing." : "Visible in screenshots and screen sharing."
+        case "top":
+            guard let v = onOff(Settings.aboveEverything) else { answer = "Use /top on or /top off."; return }
+            Settings.aboveEverything = v
+            onSettingsChanged?()
+            answer = v ? "Staying above everything (screen-saver level)." : "Floating above normal windows only."
+        case "status":
+            let backend: String = switch Settings.backend {
+            case "local": "\(LocalRunner.displayName) (offline) always"
+            case "claude": "Claude always"
+            default: "Claude, \(LocalRunner.displayName) when offline"
+            }
+            answer = [
+                "Answers: \(backend)",
+                "Claude model: \(Settings.model.capitalized)",
+                "Offline model: \(LocalRunner.isInstalled ? "installed" : "not installed")",
+                "Internet: \(isOnline ? "connected" : "offline")",
+                "Hidden from screen sharing: \(Settings.hideFromCapture ? "on" : "off")",
+                "Above everything: \(Settings.aboveEverything ? "on" : "off")",
+            ].joined(separator: "\n")
+        case "quit", "exit":
+            NSApp.terminate(nil)
+        default:
+            answer = "Unknown command /\(name). Type /help."
+        }
+    }
+}

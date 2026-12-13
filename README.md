@@ -1,0 +1,93 @@
+# Pill
+
+A tiny floating pill for asking Claude things on your Mac. Double-tap **Shift** anywhere, type, press **Enter**, and a short answer streams into the pill, right next to your cursor.
+
+- Starts as an empty pill and grows to fit what you type and the answer.
+- Follows your cursor and stays above other windows, including full-screen apps and every Space.
+- Answers come back as a short paragraph rather than a long bulleted list.
+- You can reply: type over your question to send a follow-up. Closing the pill starts a fresh conversation next time.
+- `/screen` sends a capture of your screen with your question.
+- Works offline with a small local model (Qwen3 1.7B), if you install it.
+- Hidden from screenshots and screen sharing by default (`/hide off` to change).
+
+## Requirements
+
+- macOS 15 or later (Apple silicon or Intel)
+- [Claude Code](https://claude.com/claude-code) installed and signed in. Pill runs the `claude` CLI behind the scenes, so it uses your existing Claude plan; no API key needed.
+
+## Install
+
+1. Download `Pill-<version>.dmg` from [Releases](../../releases) and drag **Pill** into **Applications**.
+2. Pill isn't notarized by Apple, so macOS blocks the first launch. Try to open it once, then click **Open Anyway** in **System Settings → Privacy & Security**. Or, in Terminal:
+   ```bash
+   xattr -dr com.apple.quarantine /Applications/Pill.app
+   ```
+3. Open Pill. It shows a short welcome; after that, double-tap **Shift** to bring it up.
+
+Pill has no Dock or menu bar icon. Type `/quit` in the pill to quit it.
+
+## Using it
+
+| Key | Action |
+| --- | --- |
+| Double-tap **Shift** | Open / close the pill |
+| **Enter** | Send |
+| **Shift+Enter** | New line |
+| **Esc** | Close (ends the conversation) |
+| **⌘C** (nothing selected) | Copy the answer |
+| **↑ / ↓**, **Tab** | Pick and complete a slash command |
+
+### Slash commands
+
+| Command | What it does |
+| --- | --- |
+| `/screen [question]` | Ask Claude about what's on your screen |
+| `/model haiku\|sonnet\|opus` | Choose the Claude model (default Sonnet) |
+| `/auto` | Claude normally, local model when offline (default) |
+| `/local` | Always use the local model |
+| `/claude` | Always use Claude |
+| `/new` | Start a new conversation |
+| `/hide on\|off` | Hide from screenshots and screen sharing |
+| `/top on\|off` | Stay above everything, or just above normal windows |
+| `/status` | Show current settings |
+| `/quit` | Quit Pill |
+
+### Screen Recording permission (for `/screen`)
+
+The first `/screen` asks macOS for permission. Allow Pill in **System Settings → Privacy & Security → Screen & System Audio Recording**, then reopen Pill.
+
+If your System Settings won't open and SIP is disabled, `scripts/grant-screen-recording.sh` grants it from Terminal (`sudo ./scripts/grant-screen-recording.sh`). It writes to the system permissions database, so only use it if you know what that means.
+
+## Offline model (optional)
+
+Pill can answer without internet using Qwen3 1.7B through llama.cpp. Small models get facts wrong more often than Claude, so double-check anything important.
+
+```bash
+brew install llama.cpp
+```
+
+```bash
+mkdir -p ~/Library/Application\ Support/Pill && curl -L -o ~/Library/Application\ Support/Pill/Qwen3-1.7B-Q4_K_M.gguf https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf
+```
+
+The model file is about 1.1 GB. Pill starts the model server on first use (a few seconds) and stops it when Pill quits.
+
+## Build from source
+
+Needs only the Xcode Command Line Tools (`xcode-select --install`).
+
+```bash
+./build.sh
+```
+
+```bash
+./make-dmg.sh
+```
+
+`build.sh` makes a universal `Pill.app`; `make-dmg.sh` also packages it as a DMG.
+
+## Privacy
+
+- Your questions go to Claude through your own Claude Code login. Pill doesn't store them; conversations exist only while the pill is open.
+- `/screen` captures the display under your cursor (Pill's own window excluded) and sends it to Claude with that one message.
+- Local-model questions never leave your Mac.
