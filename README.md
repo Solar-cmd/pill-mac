@@ -45,7 +45,8 @@ Pill has no Dock or menu bar icon. Type `/quit` in the pill to quit it.
 | --- | --- |
 | `/screen` | Ask about what's on your screen (type your question after it) |
 | `/long` | A detailed answer, 2–4 paragraphs (type your question after it) |
-| `/clip` | Ask about the text you highlighted, or else what you copied (type your question after it) |
+| `/highlight` | Ask about the text you had highlighted in the app you were in (type your question after it) |
+| `/clip` | Ask about the text or image you copied (type your question after it) |
 | `/last` | Bring back your last conversation, even after a restart |
 | `/haiku`, `/sonnet`, `/opus` | Choose the Claude model (default Sonnet) |
 | `/auto` | Claude normally, the offline model when there's no internet (default) |
@@ -69,7 +70,7 @@ Every command is one word. For `/haiku`, `/sonnet`, `/opus`, `/local`, `/claude`
 
 The first `/screen` asks macOS for permission. Allow Pill in **System Settings → Privacy & Security → Screen & System Audio Recording**, then reopen Pill.
 
-**Accessibility** (optional, lets `/clip` read the text you've highlighted in the app you're using): allow Pill in **System Settings → Privacy & Security → Accessibility**. Without it, `/clip` uses the clipboard.
+**Accessibility** (optional, needed for `/highlight`, which reads the text you've highlighted in the app you're using): allow Pill in **System Settings → Privacy & Security → Accessibility**. Some apps don't share their selection; copy and use `/clip` there.
 
 If your System Settings won't open and SIP is disabled, `scripts/grant-permissions.sh` grants both from Terminal (`sudo ./scripts/grant-permissions.sh`). It writes to the system permissions database, so only use it if you know what that means.
 

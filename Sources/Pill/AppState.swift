@@ -109,8 +109,9 @@ final class AppState: ObservableObject {
         return [
             .init(name: "screen", args: "question", help: "ask about your screen"),
             .init(name: "long", args: "question", help: "a detailed answer"),
-            .init(name: "clip", args: "question",
-                  help: selectionAtOpen != nil ? "ask about the highlighted text" : "ask about what you copied"),
+            .init(name: "highlight", args: "question",
+                  help: "ask about highlighted text" + (selectionAtOpen != nil ? " · found" : "")),
+            .init(name: "clip", args: "question", help: "ask about what you copied"),
             .init(name: "last", args: "", help: "bring back your last chat"),
             .init(name: "haiku", args: "", help: "fastest Claude" + current("haiku")),
             .init(name: "sonnet", args: "", help: "balanced Claude" + current("sonnet")),
@@ -360,14 +361,23 @@ final class AppState: ObservableObject {
         }
         var historyQuestion: String?
         var extraNote: String?
+        if q == "/highlight" || q.hasPrefix("/highlight ") {
+            let rest = q.dropFirst("/highlight".count).trimmingCharacters(in: .whitespaces)
+            guard let sel = selectionAtOpen else {
+                error = Selection.isAllowed
+                    ? "Nothing was highlighted when the pill opened. Highlight text, then double-tap Shift. (Some apps don't share it; use /clip there.)"
+                    : "/highlight needs the Accessibility permission. Allow Pill in System Settings → Privacy & Security → Accessibility."
+                return
+            }
+            let question = rest.isEmpty ? "Explain this briefly." : rest
+            q = "Here's the text I highlighted:\n\n\"\"\"\n\(sel)\n\"\"\"\n\n\(question)"
+            historyQuestion = "[highlighted: \(sel.prefix(1500))] \(question)"
+            extraNote = "with highlighted text"
+        }
         if q == "/clip" || q.hasPrefix("/clip ") {
             let rest = q.dropFirst("/clip".count).trimmingCharacters(in: .whitespaces)
             let question = rest.isEmpty ? "Explain this briefly." : rest
-            if let sel = selectionAtOpen {
-                q = "Here's the text I highlighted:\n\n\"\"\"\n\(sel)\n\"\"\"\n\n\(question)"
-                historyQuestion = "[highlighted: \(sel.prefix(1500))] \(question)"
-                extraNote = "with highlighted text"
-            } else { switch Clipboard.read() {
+            switch Clipboard.read() {
             case .text(let t):
                 q = "Here's what I copied:\n\n\"\"\"\n\(t)\n\"\"\"\n\n\(question)"
                 historyQuestion = "[copied: \(t.prefix(1500))] \(question)"
@@ -376,11 +386,9 @@ final class AppState: ObservableObject {
                 askWithImage(question, image: jpeg, note: "with copied image", label: "[shared a copied image] ")
                 return
             case .empty:
-                error = Selection.isAllowed
-                    ? "Nothing highlighted or copied. Highlight or copy some text first."
-                    : "The clipboard is empty. Copy something first (highlighted text needs the Accessibility permission)."
+                error = "The clipboard is empty. Copy some text or an image first."
                 return
-            } }
+            }
         }
 
         if q == "/screen" || q.hasPrefix("/screen ") {
