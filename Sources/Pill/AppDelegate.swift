@@ -120,6 +120,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         state.reset()
         state.isShown = false
         pillSize = Metrics.emptySize           // don't place using the previous answer's size
+        // Grab what's highlighted in the app you're in, off the main thread (AX can be slow).
+        DispatchQueue.global(qos: .userInitiated).async {
+            let sel = Selection.read()
+            DispatchQueue.main.async { self.state.selectionAtOpen = sel }
+        }
         updatePlacement(snap: true)
         // Draw the empty pill before the window appears, and keep the window invisible until
         // then, so the previous pill's last frame can't flash on screen.
@@ -247,6 +252,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         followCursor = false
         panel.allowsKey = false
         present(focus: false)
+        if args.contains("--selection") {
+            after(1.0) {
+                print("SELFTEST ax-allowed=\(Selection.isAllowed) frontmost=\(NSWorkspace.shared.frontmostApplication?.localizedName ?? "-")")
+                print("SELFTEST selection=\(self.state.selectionAtOpen ?? "-")")
+                print("SELFTEST selection-now=\(Selection.read() ?? "-")")
+                exit(0)
+            }
+            return
+        }
         if args.contains("--commands") {
             after(0.4) {
                 self.state.inputEdited("/")

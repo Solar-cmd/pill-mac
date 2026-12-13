@@ -45,7 +45,7 @@ Pill has no Dock or menu bar icon. Type `/quit` in the pill to quit it.
 | --- | --- |
 | `/screen` | Ask about what's on your screen (type your question after it) |
 | `/long` | A detailed answer, 2–4 paragraphs (type your question after it) |
-| `/clip` | Ask about the text or image you copied (type your question after it) |
+| `/clip` | Ask about the text you highlighted, or else what you copied (type your question after it) |
 | `/last` | Bring back your last conversation, even after a restart |
 | `/haiku`, `/sonnet`, `/opus` | Choose the Claude model (default Sonnet) |
 | `/auto` | Claude normally, the offline model when there's no internet (default) |
@@ -63,11 +63,15 @@ Every command is one word. For `/haiku`, `/sonnet`, `/opus`, `/local`, `/claude`
 
  **Tab** (or Enter) on a highlighted command turns it into a tag in front of your message, like `[/screen] what app is this`; typing `/screen ` with a space does the same. **Backspace** at the start of the line removes the tag.
 
-### Screen Recording permission (for `/screen`)
+### Permissions
+
+**Screen Recording** (for `/screen`):
 
 The first `/screen` asks macOS for permission. Allow Pill in **System Settings → Privacy & Security → Screen & System Audio Recording**, then reopen Pill.
 
-If your System Settings won't open and SIP is disabled, `scripts/grant-screen-recording.sh` grants it from Terminal (`sudo ./scripts/grant-screen-recording.sh`). It writes to the system permissions database, so only use it if you know what that means.
+**Accessibility** (optional, lets `/clip` read the text you've highlighted in the app you're using): allow Pill in **System Settings → Privacy & Security → Accessibility**. Without it, `/clip` uses the clipboard.
+
+If your System Settings won't open and SIP is disabled, `scripts/grant-permissions.sh` grants both from Terminal (`sudo ./scripts/grant-permissions.sh`). It writes to the system permissions database, so only use it if you know what that means.
 
 ## Offline model (optional)
 

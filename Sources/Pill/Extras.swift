@@ -132,3 +132,30 @@ enum LastChat {
         return pairs.compactMap { $0.count == 2 ? AppState.Turn(user: $0[0], assistant: $0[1]) : nil }
     }
 }
+
+/// Highlighted text in the app you were using when the pill opened (needs Accessibility).
+enum Selection {
+    static var isAllowed: Bool { AXIsProcessTrusted() }
+
+    /// Reads the selection of the frontmost app (never Pill). Nil if nothing is highlighted,
+    /// the app doesn't share it, or Pill doesn't have the Accessibility permission.
+    static func read() -> String? {
+        guard AXIsProcessTrusted(),
+              let app = NSWorkspace.shared.frontmostApplication,
+              app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return nil }
+        let axApp = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(axApp, 0.25)          // never hang on a busy app
+        // Electron apps (VS Code, Slack, …) only share their text when asked to.
+        AXUIElementSetAttributeValue(axApp, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+
+        var focused: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(axApp, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
+              let element = focused, CFGetTypeID(element) == AXUIElementGetTypeID() else { return nil }
+        var selected: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element as! AXUIElement, kAXSelectedTextAttribute as CFString,
+                                            &selected) == .success,
+              let text = selected as? String,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return String(text.prefix(Clipboard.maxChars))
+    }
+}
