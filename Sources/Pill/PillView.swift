@@ -156,6 +156,9 @@ struct PillView: View {
                 }
                 PillTextField(state: state)
                     .frame(width: w - chipW, height: inputH)
+                    // The text box takes its new size at once; only the pill outline springs.
+                    // Animating it made the last word wrap to a second line for a moment.
+                    .transaction { $0.animation = nil }
             }
 
             if !hintLines.isEmpty {
@@ -465,8 +468,14 @@ struct PillTextField: NSViewRepresentable {
             tv.string = state.input
             tv.setSelectedRange(NSRange(location: (tv.string as NSString).length, length: 0))
         }
-        tv.textColor = state.showingAnsweredMessage ? NSColor.white.withAlphaComponent(0.55) : .white
+        // Re-colouring restyles and redraws all the text, so only do it when the colour changes.
+        let color = state.showingAnsweredMessage ? NSColor.white.withAlphaComponent(0.55) : NSColor.white
+        if tv.textColor != color {
+            tv.textColor = color
+            Self.colorSets += 1
+        }
     }
+    static var colorSets = 0
 
     final class Coordinator: NSObject, NSTextViewDelegate {
         let state: AppState

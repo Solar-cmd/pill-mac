@@ -252,6 +252,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         followCursor = false
         panel.allowsKey = false
         present(focus: false)
+        if args.contains("--typing") {
+            // Types a sentence key by key (like a person) and samples the text view's line count
+            // at 240 Hz: a single-line sentence briefly showing 2 lines is the wrap flicker.
+            panel.allowsKey = true
+            panel.makeKeyAndOrderFront(nil)
+            panel.makeFirstResponder(state.textView)
+            let sentence = Array("what is the population of the largest city in japan")
+            var i = 0, samples = 0, wrapped = 0, maxLines = 0
+            let sampler = Timer(timeInterval: 1.0 / 240, repeats: true) { _ in
+                guard let tv = self.state.textView, let lm = tv.layoutManager, let tc = tv.textContainer else { return }
+                lm.ensureLayout(for: tc)
+                var lines = 0
+                lm.enumerateLineFragments(forGlyphRange: lm.glyphRange(for: tc)) { _, _, _, _, _ in lines += 1 }
+                samples += 1
+                maxLines = max(maxLines, lines)
+                let fits = Metrics.width(tv.string, font: Metrics.inputFont) + 12 <= Metrics.maxInner - Metrics.chipWidth(self.state.chip)
+                if lines > 1 && fits { wrapped += 1 }
+            }
+            RunLoop.main.add(sampler, forMode: .common)
+            Timer.scheduledTimer(withTimeInterval: 0.07, repeats: true) { t in
+                guard i < sentence.count else {
+                    t.invalidate()
+                    self.after(0.6) {
+                        sampler.invalidate()
+                        print("SELFTEST typing samples=\(samples) wrapped-samples=\(wrapped) maxLines=\(maxLines) colorSets=\(PillTextField.colorSets)")
+                        exit(0)
+                    }
+                    return
+                }
+                self.state.textView?.insertText(String(sentence[i]), replacementRange: NSRange(location: NSNotFound, length: 0))
+                i += 1
+            }
+            return
+        }
         if args.contains("--selection") {
             after(1.0) {
                 print("SELFTEST ax-allowed=\(Selection.isAllowed) frontmost=\(NSWorkspace.shared.frontmostApplication?.localizedName ?? "-")")
@@ -366,6 +400,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         print("SELFTEST footnote=\(self.state.footnote ?? "-")")
                         print("SELFTEST error=\(self.state.error ?? "-")")
                         print("SELFTEST answer=\(self.state.answer)")
+                        print("SELFTEST question-color=\(self.state.textView?.textColor?.alphaComponent ?? -1) dimmed-state=\(self.state.showingAnsweredMessage) sel=\(self.state.textView?.selectedRange().length ?? -1)")
                         self.state.claude.discardWarm()
                         self.state.local.shutdown()
                         exit(0)
