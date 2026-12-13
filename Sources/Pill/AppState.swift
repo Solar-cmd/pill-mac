@@ -42,6 +42,15 @@ final class AppState: ObservableObject {
     @Published var hintStart = 0             // first row shown when the list scrolls
     @Published var chip: String?             // command turned into a tag in front of the message
     static let visibleHints = 6
+
+    // Enter on /haiku /sonnet /opus /local /claude /auto changes these for the conversation
+    // (until the pill closes); Tab makes a tag that applies to one message only.
+    private var sessionModel: String?
+    private var sessionBackend: String?
+    var model: String { sessionModel ?? Settings.model }
+    var backend: String { sessionBackend ?? Settings.backend }
+    static let modelNames = ["haiku", "sonnet", "opus"]
+    static let backendNames = ["local", "claude", "auto"]
     @Published var flipX = false             // pill sits left of the cursor (near right edge)
     @Published var flipY = false             // pill sits above the cursor (near bottom edge)
     @Published var footnote: String?          // e.g. "Qwen3 1.7B · offline"
@@ -70,9 +79,9 @@ final class AppState: ObservableObject {
     private let pathMonitor = NWPathMonitor()
 
     /// Every command is one word. /screen and /long take your message after them.
-    static var commands: [SlashCommand] {
+    var commands: [SlashCommand] {
         func mark(_ on: Bool) -> String { on ? " · on" : " · off" }
-        func current(_ m: String) -> String { Settings.model == m && Settings.backend != "local" ? " · current" : "" }
+        func current(_ m: String) -> String { model == m && backend != "local" ? " · current" : "" }
         return [
             .init(name: "screen", args: "question", help: "ask about your screen"),
             .init(name: "long", args: "question", help: "a detailed answer"),
@@ -115,7 +124,7 @@ final class AppState: ObservableObject {
     var commandHints: [SlashCommand] {
         guard chip == nil, !showingAnsweredMessage, !isLoading, input.hasPrefix("/"), !input.contains("\n") else { return [] }
         let typed = input.dropFirst().split(separator: " ", maxSplits: 1).first.map(String.init) ?? ""
-        return Self.commands.filter { typed.isEmpty || $0.name.hasPrefix(typed.lowercased()) }
+        return commands.filter { typed.isEmpty || $0.name.hasPrefix(typed.lowercased()) }
     }
 
     var selectedHint: SlashCommand? {
@@ -151,6 +160,7 @@ final class AppState: ObservableObject {
 
     private func setChip(_ name: String, message: String) {
         chip = name
+        if Self.modelNames.contains(name) { claude.prewarm(model: name) }   // ready for the one-off
         input = message
         hintIndex = 0
         hintStart = 0
@@ -168,7 +178,7 @@ final class AppState: ObservableObject {
     func submitOrComplete() {
         guard chip == nil, let c = selectedHint else { submit(); return }
         let typed = input.trimmingCharacters(in: .whitespaces)
-        if Self.commands.contains(where: { typed == "/\($0.name)" }) && c.args.isEmpty {
+        if commands.contains(where: { typed == "/\($0.name)" }) && c.args.isEmpty {
             submit(); return
         }
         if c.args.isEmpty {
@@ -196,6 +206,8 @@ final class AppState: ObservableObject {
         chip = nil
         hintIndex = 0
         hintStart = 0
+        sessionModel = nil
+        sessionBackend = nil
     }
 
     /// Scrolls a tall answer. Returns false when there's nothing to scroll.
@@ -222,7 +234,7 @@ final class AppState: ObservableObject {
         // "/screen " (a whole command then a space) turns into a tag as you type.
         if chip == nil, s.hasPrefix("/"), let sp = s.firstIndex(of: " ") {
             let name = s[s.index(after: s.startIndex)..<sp].lowercased()
-            if Self.commands.contains(where: { $0.name == name }) {
+            if commands.contains(where: { $0.name == name }) {
                 setChip(name, message: String(s[s.index(after: sp)...]))
                 return
             }
@@ -256,12 +268,11 @@ final class AppState: ObservableObject {
 
     /// Called when the pill opens and after each answer: start what the next message will need.
     func prepare() {
-        let backend = Settings.backend
         let willUseLocal = backend == "local" || (backend == "auto" && !isOnline)
         if willUseLocal {
             if LocalRunner.isInstalled { local.warmUp() }
         } else if ProcessInfo.processInfo.environment["PILL_NO_PREWARM"] == nil {
-            claude.prewarm(model: Settings.model, detailed: nextDetailed)
+            claude.prewarm(model: model, detailed: nextDetailed)
         }
     }
 
@@ -288,7 +299,12 @@ final class AppState: ObservableObject {
     func submit(forceLocal: Bool = false) {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         var q = text
-        if let chip {
+        var oneModel: String?, oneBackend: String?
+        if let chip, !text.isEmpty, Self.modelNames.contains(chip) {
+            oneModel = chip                                   // [/opus] question → this message only
+        } else if let chip, !text.isEmpty, Self.backendNames.contains(chip) {
+            oneBackend = chip
+        } else if let chip {
             if chip == "long" && text.isEmpty { return }   // waiting for the question
             q = text.isEmpty ? "/\(chip)" : "/\(chip) \(text)"
         }
@@ -334,8 +350,11 @@ final class AppState: ObservableObject {
         pendingQuestion = q
         if nextDetailed { detailed = true; nextDetailed = false }
 
-        let backend = Settings.backend
+        let backend = oneBackend ?? (oneModel != nil ? "claude" : self.backend)
+        let model = oneModel ?? self.model
         let useLocal = forceLocal || backend == "local" || (backend == "auto" && !isOnline)
+        // Say which model answered when it isn't your usual one.
+        let modelNote: String? = model != Settings.model ? model.capitalized : nil
 
         isLoading = true
         if useLocal {
@@ -347,11 +366,12 @@ final class AppState: ObservableObject {
                 onDelta: { [weak self] t in self?.appendDelta(t) },
                 onFinish: { [weak self] err in self?.finish(err) })
         } else {
-            if detailed { footnote = "Detailed" }
+            footnote = [modelNote, detailed ? "Detailed" : nil].compactMap { $0 }.joined(separator: " · ")
+            if footnote?.isEmpty == true { footnote = nil }
             claude.run(
                 prompt: withHistory(q),
                 detailed: detailed,
-                model: Settings.model,
+                model: model,
                 onDelta: { [weak self] t in self?.appendDelta(t) },
                 onResult: { [weak self] r in
                     guard let self else { return }
@@ -391,7 +411,7 @@ final class AppState: ObservableObject {
                 self.claude.run(
                     prompt: prompt,
                     image: jpeg,
-                    model: Settings.model,
+                    model: model,
                     onDelta: { [weak self] t in self?.appendDelta(t) },
                     onResult: { [weak self] r in
                         guard let self else { return }
@@ -451,28 +471,28 @@ final class AppState: ObservableObject {
             history = []
             answer = "Started a new conversation."
         case "help", "":
-            answer = Self.commands.map { "\($0.usage) — \($0.help)" }.joined(separator: "\n")
+            answer = commands.map { "\($0.usage) — \($0.help)" }.joined(separator: "\n")
                 + "\n\nTab or Enter picks a command; /screen and /long take your message after them."
         case "haiku", "sonnet", "opus", "model":
             let m = name == "model" ? (arg ?? "") : name
-            guard ["haiku", "sonnet", "opus"].contains(m) else {
-                answer = "Use /haiku, /sonnet or /opus. Now: \(Settings.model.capitalized)."
+            guard Self.modelNames.contains(m) else {
+                answer = "Use /haiku, /sonnet or /opus. Now: \(model.capitalized)."
                 return
             }
-            Settings.model = m
-            if Settings.backend == "local" { Settings.backend = "auto" }
-            answer = "Using Claude \(m.capitalized)."
+            sessionModel = m
+            if backend == "local" { sessionBackend = "auto" }
+            answer = "Using Claude \(m.capitalized) for this conversation."
         case "auto":
-            Settings.backend = "auto"
-            answer = "Using Claude, and \(LocalRunner.displayName) when you're offline."
+            sessionBackend = "auto"
+            answer = "For this conversation: Claude, and \(LocalRunner.displayName) when you're offline."
         case "local":
-            Settings.backend = "local"
+            sessionBackend = "local"
             answer = LocalRunner.isInstalled
-                ? "Using \(LocalRunner.displayName) offline for every question. /auto to switch back."
+                ? "Using \(LocalRunner.displayName) offline for this conversation. /auto to switch back."
                 : "Switched to local, but the offline model isn't installed yet."
         case "claude":
-            Settings.backend = "claude"
-            answer = "Using Claude for every question, even offline."
+            sessionBackend = "claude"
+            answer = "Using Claude for this conversation, even offline."
         case "hide":
             let v = onOff(Settings.hideFromCapture) ?? !Settings.hideFromCapture
             Settings.hideFromCapture = v
@@ -484,14 +504,14 @@ final class AppState: ObservableObject {
             onSettingsChanged?()
             answer = v ? "Staying above everything (screen-saver level)." : "Floating above normal windows only."
         case "status":
-            let backend: String = switch Settings.backend {
+            let backend: String = switch self.backend {
             case "local": "\(LocalRunner.displayName) (offline) always"
             case "claude": "Claude always"
             default: "Claude, \(LocalRunner.displayName) when offline"
             }
             answer = [
                 "Answers: \(backend)",
-                "Claude model: \(Settings.model.capitalized)",
+                "Claude model: \(model.capitalized)" + (sessionModel != nil ? " (this conversation)" : ""),
                 "Offline model: \(LocalRunner.isInstalled ? "installed" : "not installed")",
                 "Internet: \(isOnline ? "connected" : "offline")",
                 "Hidden from screen sharing: \(Settings.hideFromCapture ? "on" : "off")",

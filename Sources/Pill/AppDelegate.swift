@@ -273,6 +273,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                             self.state.inputEdited("/hide ")
                             self.state.submit()
                             print("SELFTEST hide-toggle=\(Settings.hideFromCapture)")
+                            // Tab tag = one message; Enter = this conversation; saved default untouched.
+                            let saved = Settings.model
+                            self.state.inputEdited("/opus ")
+                            self.state.inputEdited("say hi")
+                            self.state.submit()
+                            print("SELFTEST oneoff footnote=\(self.state.footnote ?? "-") convo-model=\(self.state.model) saved=\(Settings.model)")
+                            self.state.reset()
+                            self.state.inputEdited("/haiku")
+                            self.state.submitOrComplete()
+                            print("SELFTEST enter convo-model=\(self.state.model) saved=\(Settings.model) msg=\(self.state.answer)")
+                            self.state.reset()
+                            print("SELFTEST after-close convo-model=\(self.state.model) saved-unchanged=\(Settings.model == saved)")
                             exit(0)
                         }
                     }
