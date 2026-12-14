@@ -97,19 +97,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         state.onAgentTask = { [weak self] mode, goal, followUp in
             MainActor.assumeIsolated {
                 guard let self else { return false }
-                // /parallel on and a task already running: this one goes beside it.
-                if mode == .work, self.agent.isRunning, Settings.parallel {
-                    let started = self.startSideTask(goal: goal) { [weak self] text, success in
-                        MainActor.assumeIsolated {
-                            guard let self, !self.state.isLoading else { return }
-                            self.state.answer = (success ? "Side task done: " : "Side task not done: ") + text
-                        }
-                    }
-                    if started != nil {
-                        DispatchQueue.main.async { self.state.agentDone("Started beside the other task. /stop stops all.", success: true) }
-                    }
-                    return started != nil
-                }
                 return self.agent.start(mode, goal: goal, followUp: followUp)
             }
         }

@@ -22,11 +22,6 @@ enum Settings {
         get { d.bool(forKey: "handsFree") }   // also reads "YES" from a launch argument
         set { d.set(newValue, forKey: "handsFree") }
     }
-    /// /parallel: a /work while another runs starts beside it instead of being refused.
-    static var parallel: Bool {
-        get { d.bool(forKey: "parallel") }
-        set { d.set(newValue, forKey: "parallel") }
-    }
     /// Claude CLI model alias: haiku / sonnet / opus
     static var model: String {
         get { d.string(forKey: "model") ?? "sonnet" }

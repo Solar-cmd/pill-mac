@@ -1,6 +1,6 @@
 import AppKit
 
-/// Tasks side by side (`/parallel`, and the demo's Run all in parallel). The main task keeps the
+/// Tasks side by side (the demo's Run all in parallel). The main task keeps the
 /// pill; side tasks run on their own AgentControllers (each with its own cursor, tool server and
 /// CLI), take turns with the screen, and ask approvals through the pill one at a time.
 extension AppDelegate {
