@@ -25,7 +25,8 @@ struct Watchdog {
 
     init(started: Date = Date()) { self.started = started }
 
-    /// Auto mode: starts at 30 steps, earns +15 per productive checkpoint, capped at 300 steps / 30 minutes.
+    /// Auto mode: starts at 30 steps, earns +15 whenever it runs low after real changes (or at a
+    /// productive checkpoint), capped at 300 steps / 30 minutes.
     static func auto(started: Date = Date()) -> Watchdog {
         var w = Watchdog(started: started)
         w.maxSteps = 30
@@ -67,6 +68,9 @@ struct Watchdog {
 
         guard mutating else { return nil }
         if !isError && changedAnything == true { changesSinceCheckpoint += 1 }
+        // Auto mode: progress earns steps by itself, so a long task that keeps changing things
+        // (a 50-question test) isn't cut off just because Claude didn't call checkpoint.
+        if steps >= maxSteps - 5 { _ = checkpoint() }
         // A repeat only counts when the last try changed nothing: clicking "Next" through a
         // 50-question test is progress, clicking the same dead button is a loop.
         let key = tool + "|" + argsKey

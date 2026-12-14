@@ -112,3 +112,24 @@ private func change(_ w: inout Watchdog, _ k: String = "x") {
         .flatMap { $0["changed"] as? [String: Any] }?["any"] as? Bool
     #expect(any == true)
 }
+
+/// Auto mode grows the budget by itself while actions keep changing things, up to the ceiling.
+@Test func autoBudgetGrowsWithProgressWithoutCheckpoints() {
+    var w = Watchdog.auto()
+    for i in 0..<120 {
+        #expect(w.check(tool: "key") == nil, "stopped at step \(i)")
+        #expect(w.record(tool: "key", argsKey: "q\(i)", mutating: true, isError: false, changedAnything: true, image: false) == nil)
+    }
+    // Without progress it still stops at the budget it has.
+    var idle = Watchdog.auto()
+    var stoppedAt = -1
+    for i in 0..<60 {
+        if idle.check(tool: "observe") != nil { stoppedAt = i; break }
+        _ = idle.record(tool: "observe", argsKey: "", mutating: false, isError: false, changedAnything: nil, image: false)
+    }
+    #expect(stoppedAt == 30)
+    // The fixed (ask) budget never grows.
+    var fixed = Watchdog()
+    for i in 0..<30 { _ = fixed.record(tool: "key", argsKey: "q\(i)", mutating: true, isError: false, changedAnything: true, image: false) }
+    #expect(fixed.check(tool: "key") != nil)
+}
