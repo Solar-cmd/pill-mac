@@ -90,7 +90,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.promptQueue.removeAll { $0.owner === self.agent }
                 if self.promptOwner === self.agent || self.promptOwner == nil { self.promptAnswered() }
             }
-            agent.onEscalate = { text in DemoLog.post(text, task: "Pill") }
             agent.pillHasKeys = { [weak self] in self?.pillHasKeys ?? false }
             agent.onPaused = { [weak self] paused in self?.state.agentPaused(paused) }
             agent.onProgress = { [weak self] step, limit in self?.state.agentProgress(step, of: limit) }

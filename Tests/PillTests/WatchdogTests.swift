@@ -217,24 +217,16 @@ private func backspaces(_ steps: [TypingStep]) -> Int {
     guard case .success = spec.validate(["steps": [["tool": "click", "element_id": "e3"]]]) else { Issue.record("click is a step"); return }
 }
 
-@Test func workStartsFastAndEscalatesToTheChosenModel() {
-    #expect(ModelRouting.start("sonnet") == "sonnet")      // /work starts on Sonnet (or Opus if chosen)
-    #expect(ModelRouting.start("haiku") == "sonnet")
-    #expect(ModelRouting.strong("opus") == "opus")
-    #expect(ModelRouting.strong("sonnet") == "sonnet")
-    #expect(ModelRouting.strong("haiku") == "sonnet")      // escalating never stays on the fast model
+@Test func agentTasksRunOnTheChosenModelAtLeastSonnet() {
+    #expect(ModelRouting.model("sonnet") == "sonnet")
+    #expect(ModelRouting.model("opus") == "opus")
+    #expect(ModelRouting.model("haiku") == "sonnet")
 }
 
 @Test func sideTaskConfigsAreCleanedUpByPid() {
     let names = ["agent-mcp-100.json", "agent-mcp-100-3.json", "agent-mcp-200-1.json", "other.json"]
     let stale = AgentSession.staleConfigs(names) { $0 == 200 }
     #expect(stale == ["agent-mcp-100.json", "agent-mcp-100-3.json"])
-}
-
-@Test func deniedStepsDontEscalate() {
-    #expect(ModelRouting.isDenial(#"{"error":"denied by policy: secure field"}"#))
-    #expect(ModelRouting.isDenial("denied by user (hard to undo); don't retry this"))
-    #expect(!ModelRouting.isDenial("no element e9 on screen; observe again"))
 }
 
 @Test func codeIsPastedAndProseIsTyped() {

@@ -21,7 +21,6 @@ extension AppDelegate {
         if let target { a.target = { target } }
         a.nonstopNext = nonstop
         a.onStep = { text in DemoLog.post(text, task: name) }
-        a.onEscalate = { text in DemoLog.post(text, task: name) }
         a.onDone = { [weak self, weak a] text, success in
             DemoLog.post((success ? "done: " : "not done: ") + text, task: name)
             onDone(text, success)

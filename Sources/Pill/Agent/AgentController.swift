@@ -103,19 +103,11 @@ final class AgentController {
     /// (it decides itself). The demo's Run all uses it; everything there is fake.
     var nonstopNext = false
     private var taskNonstop = false
-    /// Model routing: /work starts on the fast model and hands the rest of the task to the
-    /// strong one, once, when the fast one gets stuck (gives up, loops or keeps erroring).
-    private(set) var currentModel = ModelRouting.fast
-    private var escalated = false
-    private var recentErrors: [Bool] = []
-    /// A step was denied (policy or the user): a stronger model can't get past that, so a
-    /// give-up after one doesn't escalate.
-    private var sawDenial = false
+    /// The model this task runs on: the chosen one, at least Sonnet.
+    private(set) var currentModel = ModelRouting.model(Settings.model)
     private var taskMode: AgentMode = .work
     private var taskAuto = false
     private var launchContext: String?
-    /// Called when the task moves to the stronger model (for the demo's log).
-    var onEscalate: ((String) -> Void)?
 
     /// The app the task is about. Read once when the task starts, so switching apps
     /// mid-task doesn't change what Claude is looking at.
@@ -277,20 +269,11 @@ final class AgentController {
         let auto = mode == .work && (Settings.handsFree || nonstop)
         taskMode = mode
         taskAuto = auto
-        currentModel = ModelRouting.start(Settings.model)
-        escalated = !ModelRouting.startsFast || mode != .work
-        recentErrors = []
-        sawDenial = false
+        currentModel = ModelRouting.model(Settings.model)
         session.router.autoMode = auto
         session.router.resetWatchdog(auto: auto)
         session.router.onCall = { [weak self] tool, args, result in
-            let isError = result.isError
-            let denied = isError && ModelRouting.isDenial(result.text)
-            DispatchQueue.main.async {
-                if denied { MainActor.assumeIsolated { self?.sawDenial = true } }
-                self?.describe(tool, args, result, app: target.app?.localizedName)
-                MainActor.assumeIsolated { self?.noteResult(isError: isError, session: session) }
-            }
+            DispatchQueue.main.async { self?.describe(tool, args, result, app: target.app?.localizedName) }
         }
         session.router.onScreenWait = { [weak self] waiting in
             MainActor.assumeIsolated {
@@ -303,7 +286,6 @@ final class AgentController {
         session.router.onFinish = { [weak self] text, success in
             MainActor.assumeIsolated {
                 guard let self, self.session === session else { return }
-                if !success, self.escalate("the fast model gave up: \(text.prefix(160))", session: session) { return }
                 self.finish(text, success: success)
             }
         }
@@ -339,8 +321,7 @@ final class AgentController {
         return true
     }
 
-    /// Starts the claude CLI on the task's current model. Events from a runner that was
-    /// replaced (by escalation) are ignored.
+    /// Starts the claude CLI on the task's model. Events from a runner that was replaced are ignored.
     private func runClaude(_ prompt: String, resume: String?, session: AgentSession) {
         let runner = AgentRunner()
         self.runner = runner
@@ -351,7 +332,6 @@ final class AgentController {
             case .started(let id, _):
                 if !id.isEmpty { self.sessionID = id }
             case .finished(let result, let isError, _, _):
-                if isError, self.escalate("the fast model stopped with an error", session: session) { return }
                 self.finish(result.isEmpty ? "Claude stopped without an answer." : result, success: !isError)
             case .failed(let why):
                 self.finish(why, success: false)
@@ -359,36 +339,6 @@ final class AgentController {
                 break
             }
         }
-    }
-
-    /// Three of the last six tool calls failed: the fast model is struggling.
-    private func noteResult(isError: Bool, session: AgentSession) {
-        guard isRunning, self.session === session, !escalated else { return }
-        recentErrors.append(isError)
-        if recentErrors.count > 6 { recentErrors.removeFirst() }
-        if recentErrors.filter({ $0 }).count >= 3 {
-            _ = escalate("several actions in a row failed", session: session)
-        }
-    }
-
-    /// Hands the task to the strong model, continuing the same Claude session (it sees what was
-    /// done). Once per task. Returns false when it can't (already escalated, or not running).
-    @discardableResult
-    private func escalate(_ why: String, session: AgentSession) -> Bool {
-        guard isRunning, self.session === session, !escalated, taskMode == .work, stopReason == nil, !sawDenial else { return false }
-        escalated = true
-        let strong = ModelRouting.strong(Settings.model)
-        currentModel = strong
-        limitReason = nil
-        session.router.resetWatchdog(auto: taskAuto)
-        let shown = strong.capitalized
-        showStep("Switching to \(shown): \(why)")
-        onEscalate?("switched to \(shown): \(why)")
-        runner?.stop()
-        let prompt = "You are taking over this task from a faster model because \(why). Observe first: the screen may have changed. Then finish the goal. The goal: \(goal)"
-        let resume = sessionID.flatMap { $0.isEmpty ? nil : $0 }
-        runClaude(resume == nil ? Self.opening(prompt, window: launchContext) : prompt, resume: resume, session: session)
-        return true
     }
 
     nonisolated static let screenWaitText = "Waiting for a moment to use the screen…"
@@ -467,7 +417,6 @@ final class AgentController {
 
     private func limitReached(_ why: String, session: AgentSession) {
         guard isRunning, self.session === session, limitReason == nil else { return }
-        if escalate("it was stuck (\(why))", session: session) { return }
         limitReason = why
         showStep("Stopping: \(why)")
         // Claude gets a few seconds to call finish; otherwise Pill ends the task itself.
@@ -573,16 +522,8 @@ final class PauseState: @unchecked Sendable {
     }
 }
 
-/// Which model a /work task uses: fast first, then the user's chosen model (at least Sonnet).
+/// Which model an agent task uses: the chosen one, at least Sonnet (Haiku was tried first in
+/// 2.0 betas: on the demo it took more, worse steps and was slower overall).
 enum ModelRouting {
-    static let fast = "haiku"
-    /// Off: /work starts on the strong model (Haiku first was slower on the demo: more, worse steps).
-    static let startsFast = false
-    static func start(_ chosen: String) -> String { startsFast ? fast : strong(chosen) }
-    static func strong(_ chosen: String) -> String { chosen == "opus" ? "opus" : "sonnet" }
-    /// Errors that mean "not allowed", not "couldn't": no model gets past these.
-    static func isDenial(_ text: String) -> Bool {
-        text.contains("denied by policy") || text.contains("denied by user") || text.contains("so it was denied")
-            || text.contains("isn't allowed") || text.contains("not allowed")
-    }
+    static func model(_ chosen: String) -> String { chosen == "opus" ? "opus" : "sonnet" }
 }
