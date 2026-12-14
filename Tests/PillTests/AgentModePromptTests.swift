@@ -37,3 +37,11 @@ import Testing
         #expect(p.contains("try element, menu and key ways first"))
     }
 }
+
+@Test func workPromptKeepsClaudeInItsOwnWindow() {
+    for auto in [false, true] {
+        let p = AgentMode.work.prompt(auto: auto)
+        #expect(p.contains("You work in one window of that app, named at the start"))
+        #expect(p.contains("never act in a window you didn't start in or open yourself"))
+    }
+}

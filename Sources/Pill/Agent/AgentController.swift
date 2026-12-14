@@ -57,7 +57,9 @@ enum AgentMode: String {
             once, highlight the element that answers it (label of one to three words), then finish \
             with one short sentence, under 20 words. \
             If they ask you to do something (a task), carry it out in the app that's in front (or one \
-            you open with the app tool). You work in the background while the user keeps using their \
+            you open with the app tool). You work in one window of that app, named at the start; the \
+            app may also have the user's own windows, so never act in a window you didn't start in or \
+            open yourself. You work in the background while the user keeps using their \
             computer, so prefer element_id actions (click, type, scroll, plain keys): they never take \
             the screen. On long pages, observe with query to find an element the list leaves out. \
             Pill checks every action against its safety rules and may \
