@@ -133,3 +133,12 @@ private func change(_ w: inout Watchdog, _ k: String = "x") {
     for i in 0..<30 { _ = fixed.record(tool: "key", argsKey: "q\(i)", mutating: true, isError: false, changedAnything: true, image: false) }
     #expect(fixed.check(tool: "key") != nil)
 }
+
+@Test func keyLabelsForTheCursor() {
+    #expect(ToolRouter.keyLabel("return") == "⏎ Return")
+    #expect(ToolRouter.keyLabel("3") == "3")
+    #expect(ToolRouter.keyLabel("cmd+shift+s") == "⌘⇧S")
+    #expect(ToolRouter.keyLabel("cmd+return") == "⌘⏎")
+    #expect(ToolRouter.keyLabel("down") == "↓")
+    #expect(ToolRouter.keyLabel("f5") == "F5")
+}

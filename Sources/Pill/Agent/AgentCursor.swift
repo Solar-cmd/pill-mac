@@ -41,6 +41,8 @@ final class AgentCursor {
     private var overlays: [CursorOverlay] = []
     /// Global top-left position of the arrow's tip, and the display it's on.
     private(set) var position: CGPoint?
+    /// The last ring label shown ("⏎ Return"), for the self-test.
+    private(set) var lastLabel: String?
     private(set) var screenIndex = 0
     private var hideWork: DispatchWorkItem?
     private var screenObserver: NSObjectProtocol?
@@ -107,6 +109,7 @@ final class AgentCursor {
         let space = CoordinateSpace.current
         let r = space.appKit(fromTopLeft: rect)
         let i = space.screenIndex(containingAppKit: CGPoint(x: r.midX, y: r.midY)) ?? 0
+        lastLabel = label
         overlays[i].showHighlight(r, label: label, duration: duration, space: space)
         try? await Task.sleep(for: .milliseconds(100))
     }

@@ -389,6 +389,7 @@ extension ToolRouter {
                                  windowTitle: registry.windowTitle, element: focused.map(Self.facts), combo: combo)
         if let e = gate(req, action: "press \(combo)", note: note) { return .error(e) }
         if isCancelled { return .error(ToolError("the task was stopped")) }
+        showLabeled(Self.keyLabel(combo), on: focused?.frame ?? (try? Perception.window(of: t)).flatMap { Perception.info($0)?.frame })
         // ⌘A in a text field: select everything through Accessibility, no focus change needed.
         if combo == "cmd+a", let f = Perception.attr(axApp, kAXFocusedUIElementAttribute) {
             let field = f as! AXUIElement
@@ -512,6 +513,8 @@ extension ToolRouter {
         let req = Policy.Request(kind: .scroll, bundleID: app.bundleIdentifier ?? "", appName: app.localizedName ?? "the app",
                                  windowTitle: registry.windowTitle)
         if let e = gate(req, action: "scroll", note: note) { return .error(e) }
+        let arrows = ["up": "↑", "down": "↓", "left": "←", "right": "→"]
+        showLabeled("Scroll \(arrows[dir] ?? dir)", on: Perception.info(area)?.frame)
         let vertical = dir == "up" || dir == "down"
         guard let bar = Perception.attr(area, vertical ? kAXVerticalScrollBarAttribute : kAXHorizontalScrollBarAttribute) else {
             return .json(["scrolled": false, "note": "the view fits; nothing to scroll that way"])
@@ -687,6 +690,39 @@ extension ToolRouter {
         }
         _ = sem.wait(timeout: .now() + 1.5)
         if pulse { DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { MainActor.assumeIsolated { cursor.state = .idle } } }
+    }
+
+    /// Cursor to an element and a ringed label beside it ("⏎ Return", "Scroll ↓"), so actions
+    /// that don't click (key presses, scrolling) still show where they happen. A big element (a
+    /// whole web page) gets a small ring at its center instead of a ring around everything.
+    func showLabeled(_ label: String, on frame: CGRect?) {
+        guard let cursor, let f = frame, f.width > 0, f.height > 0 else { return }
+        let center = CGPoint(x: f.midX, y: f.midY)
+        let ring = f.width > 700 || f.height > 400 ? CGRect(x: center.x - 14, y: center.y - 14, width: 28, height: 28) : f
+        let sem = DispatchSemaphore(value: 0)
+        Task { @MainActor in
+            await cursor.move(to: center)
+            cursor.state = .acting
+            await cursor.highlight(ring, label: label, duration: 0.9)
+            cursor.pulse(at: center)
+            sem.signal()
+        }
+        _ = sem.wait(timeout: .now() + 1.5)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { MainActor.assumeIsolated { cursor.state = .idle } }
+    }
+
+    /// "cmd+shift+s" → "⌘⇧S", "return" → "⏎ Return", "3" → "3".
+    static func keyLabel(_ combo: String) -> String {
+        let mods: [String: String] = ["cmd": "⌘", "command": "⌘", "shift": "⇧", "option": "⌥", "alt": "⌥", "opt": "⌥", "ctrl": "⌃", "control": "⌃"]
+        let names: [String: String] = ["return": "⏎ Return", "enter": "⏎ Return", "tab": "⇥ Tab", "space": "Space",
+                                       "escape": "Esc", "esc": "Esc", "delete": "⌫ Delete", "forwarddelete": "⌦",
+                                       "up": "↑", "down": "↓", "left": "←", "right": "→",
+                                       "pageup": "Page Up", "pagedown": "Page Down", "home": "Home", "end": "End"]
+        let parts = combo.split(separator: "+").map { $0.lowercased() }
+        guard let last = parts.last else { return combo }
+        let prefix = parts.dropLast().compactMap { mods[$0] }.joined()
+        let key = names[last] ?? (last.count == 1 || last.hasPrefix("f") ? last.uppercased() : last.capitalized)
+        return prefix.isEmpty ? key : prefix + (key.hasPrefix("⏎ ") || key.hasPrefix("⇥ ") || key.hasPrefix("⌫ ") ? String(key.prefix(1)) : key)
     }
 
     func setCursor(_ state: CursorState) {

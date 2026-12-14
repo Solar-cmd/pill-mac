@@ -71,6 +71,14 @@ extension AppDelegate {
         let badKey = await client.tool("key", ["combo": "cmd+banana"])
         let twoKeys = await client.tool("key", ["combo": "a+b"])
         print("SELFTEST work key unknown=[\(badKey.text)] two=[\(twoKeys.isError)]")
+        // A key press shows Claude's cursor on the focused field, labelled with the key.
+        router.resetWatchdog()             // the refused combos above count as failures
+        _ = await client.tool("key", ["combo": "end"])
+        let (cursorAt, keyLabel) = await MainActor.run { (agent.cursor.position, agent.cursor.lastLabel) }
+        let fieldFrame = await MainActor.run { window.nameField.window.map { w in w.convertToScreen(window.nameField.convert(window.nameField.bounds, to: nil)) } ?? .zero }
+        let primaryH = await MainActor.run { NSScreen.screens.first?.frame.height ?? 0 }
+        let fieldTopLeft = CGRect(x: fieldFrame.minX, y: primaryH - fieldFrame.maxY, width: fieldFrame.width, height: fieldFrame.height)
+        print("SELFTEST work key-cursor label=[\(keyLabel ?? "-")] on-field=\(cursorAt.map { fieldTopLeft.insetBy(dx: -4, dy: -4).contains($0) } ?? false)")
 
         freshWatchdog()
         // 4b. observe with a query lists only matching elements; their IDs work like any others.
