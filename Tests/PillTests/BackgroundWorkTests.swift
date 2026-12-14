@@ -139,3 +139,12 @@ private func el(_ role: String, title: String? = nil, detail: String? = nil, val
     let some = Perception.pick(found, max: 5, query: "button 39")       // 39, 390…399: capped, in reading order
     #expect(some.map(\.ref) == [39, 390, 391, 392, 393])
 }
+
+// MARK: Leftover config files
+
+@Test func onlyConfigsOfPillsNoLongerRunningAreStale() {
+    let names = ["agent-mcp-100.json", "agent-mcp-200.json", "agent-mcp-abc.json", "agent-mcp-.json",
+                 "agent-mcp-0.json", "tasks.json", "agent-mcp-300.json.bak", "agent-mcp-300.json"]
+    let stale = AgentSession.staleConfigs(names) { [200, 300].contains($0) }
+    #expect(stale == ["agent-mcp-100.json"])
+}
