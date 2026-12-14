@@ -27,6 +27,7 @@ extension AppState {
             .init(name: "top", args: "", help: "stay above everything" + mark(Settings.aboveEverything)),
             .init(name: "cursor", args: "", help: "Claude's cursor in screen sharing" + mark(Settings.cursorInCapture)),
             .init(name: "hands-free", args: "", help: "auto mode: /work without asking" + mark(Settings.handsFree)),
+            .init(name: "nodelay", args: "", help: "/work at full speed, no cursor or typing pace" + mark(Settings.noDelay)),
             .init(name: "allow", args: "", help: "actions you always allow · \(AllowRules.all.count)"),
             .init(name: "grant", args: "", help: "permissions Claude needs"),
             .init(name: "log", args: "", help: "what Claude did last task"),
@@ -202,6 +203,14 @@ extension AppState {
             Settings.aboveEverything = v
             onSettingsChanged?()
             answer = v ? "Staying above everything (screen-saver level)." : "Floating above normal windows only."
+        case "nodelay":
+            guard let v = onOff(Settings.noDelay) else {
+                answer = "No-delay mode is \(Settings.noDelay ? "on" : "off"). /nodelay on or /nodelay off changes it."
+                return
+            }
+            Settings.noDelay = v
+            answer = v ? "No-delay mode is on: /work moves its cursor instantly, inserts text at once, and does tasks in as few steps as it can."
+                       : "No-delay mode is off: /work's cursor glides and it types like a person."
         case "hands-free":
             guard let v = onOff(Settings.handsFree) else {   // unknown argument: say where it stands, change nothing
                 answer = "Auto mode is \(Settings.handsFree ? "on" : "off"). /hands-free on or /hands-free off changes it."

@@ -4,7 +4,7 @@ import Foundation
 /// tool of its own (validation, policy and approvals, watchdog, audit), so batching saves model
 /// turns without skipping a check. It stops where the screen did something the model should see.
 extension ToolRouter {
-    func steps(_ list: [[String: Any]]) async -> ToolResult {
+    func steps(_ list: [[String: Any]], finish: String? = nil) async -> ToolResult {
         var done: [[String: Any]] = []
         var stopped: String?
         for (i, raw) in list.enumerated() {
@@ -17,6 +17,10 @@ extension ToolRouter {
         if let stopped {
             out["stopped"] = stopped
             out["note"] = done.count < list.count ? "the remaining steps didn't run; observe before going on" : "observe before going on"
+        } else if noDelay, let finish, !finish.isEmpty, ok == list.count {
+            // Every step went through as planned: the task ends here (no-delay mode).
+            DispatchQueue.main.async { self.onFinish?(finish, true) }
+            out["finished"] = true
         }
         return .json(out)
     }

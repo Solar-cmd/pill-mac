@@ -83,15 +83,19 @@ final class AgentCursor {
         guard let from = position.map(space.appKit(fromTopLeft:)) else {
             // First appearance: fade in at the target.
             place(at: dest, screen: destScreen, space: space)
-            await overlays[destScreen].fade(in: true, duration: 0.15)
+            if speed == .instant {   // no-delay: don't wait for the fade-in
+                let o = overlays[destScreen]
+                Task { @MainActor in await o.fade(in: true, duration: 0.15) }
+            } else {
+                await overlays[destScreen].fade(in: true, duration: 0.15)
+            }
             return
         }
         state = .moving
         defer { if state == .moving { state = .idle } }
-        if speed == .instant {
-            await overlays[screenIndex].fade(in: false, duration: 0.1)
+        if speed == .instant {   // a jump: no glide, no fade
             place(at: dest, screen: destScreen, space: space)
-            await overlays[destScreen].fade(in: true, duration: 0.1)
+            updateCover()
             return
         }
         let total = duration ?? CursorMotion.duration(distance: hypot(dest.x - from.x, dest.y - from.y), speed: speed)
@@ -123,7 +127,7 @@ final class AgentCursor {
         let i = space.screenIndex(containingAppKit: CGPoint(x: r.midX, y: r.midY)) ?? 0
         lastLabel = label
         overlays[i].showHighlight(r, label: label, duration: duration, space: space)
-        try? await Task.sleep(for: .milliseconds(100))
+        if speed != .instant { try? await Task.sleep(for: .milliseconds(100)) }
     }
 
     /// A ring spreading from a point: where a click or other action landed.

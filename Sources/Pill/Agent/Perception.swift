@@ -81,6 +81,16 @@ enum Perception {
         "AXIncrementor", "AXDisclosureTriangle", "AXSearchField", "AXTab", "AXColorWell",
     ]
     static let maxValueLength = 80
+    /// Text meant to be read (a label, a message, an article) is kept far longer than a control's
+    /// value, so Claude can read it from observe instead of asking for a screenshot.
+    static let maxTextLength = 1000
+    static let textRoles: Set<String> = ["AXStaticText", "AXTextArea"]
+
+    /// An element's value as observe shows it: cut to the role's limit, with … where it was cut.
+    static func shown(_ value: String, role: String) -> String {
+        let limit = textRoles.contains(role) ? maxTextLength : maxValueLength
+        return value.count > limit ? String(value.prefix(limit)) + "…" : value
+    }
     private static let maxVisited = 4000
 
     struct Snapshot {
@@ -284,7 +294,7 @@ enum Perception {
             title: v[2] as? String,
             detail: v[3] as? String,
             // Never read what's typed in a password field.
-            value: secure ? nil : (v[4] as? String).map { String($0.prefix(maxValueLength)) }
+            value: secure ? nil : (v[4] as? String).map { shown($0, role: role) }
                 ?? (v[4] as? NSNumber).map(\.stringValue),
             frame: CGRect(origin: point(v[5]) ?? .zero, size: size(v[6]) ?? .zero),
             enabled: (v[7] as? Bool) ?? true,
@@ -389,8 +399,8 @@ final class ElementRegistry {
         guard now.role == entry.info.role, now.title == entry.info.title else {
             return .failure(ToolError("element \(id) changed since observe; observe again"))
         }
-        let moved = hypot(now.frame.midX - entry.info.frame.midX, now.frame.midY - entry.info.frame.midY)
-        guard moved <= 8 else { return .failure(ToolError("element \(id) moved since observe; observe again")) }
+        // Same element, same role and title: if it only shifted (a layout pass, a scroll), act on
+        // it where it is now. `now` carries its current frame, so pointer actions aim there.
         return .success((now, entry.ref))
     }
 }

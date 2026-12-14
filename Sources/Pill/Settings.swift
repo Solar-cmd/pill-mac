@@ -22,6 +22,12 @@ enum Settings {
         get { d.bool(forKey: "handsFree") }   // also reads "YES" from a launch argument
         set { d.set(newValue, forKey: "handsFree") }
     }
+    /// /nodelay: /work runs as fast as it can: no cursor glide or typing pace, shorter waits,
+    /// and Claude does a task in as few turns as it can. (Also reads -noDelay YES at launch.)
+    static var noDelay: Bool {
+        get { d.bool(forKey: "noDelay") }
+        set { d.set(newValue, forKey: "noDelay") }
+    }
     /// Claude CLI model alias: haiku / sonnet / opus
     static var model: String {
         get { d.string(forKey: "model") ?? "sonnet" }

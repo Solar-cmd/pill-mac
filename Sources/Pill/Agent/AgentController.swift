@@ -243,7 +243,7 @@ final class AgentController {
         currentModel = ModelRouting.model(Settings.model)
         // A fresh /work task takes the ready Claude if it was started for the same setup.
         let reused = mode == .work && launch.session == nil
-            ? takeWarm(Self.warmKey(auto: auto, model: currentModel)) : nil
+            ? takeWarm(Self.warmKey(auto: auto, model: currentModel, noDelay: Settings.noDelay)) : nil
         let session = reused?.session ?? AgentSession()
         // Owned by this task from now on, so a stop during start-up stops it too.
         if let r = reused?.runner { runner = r }
@@ -285,6 +285,10 @@ final class AgentController {
         router = session.router
         session.router.cursor = cursor
         cursor.ownerPID = target.pid
+        taskNoDelay = mode == .work && Settings.noDelay
+        session.router.noDelay = taskNoDelay
+        session.router.screenAllowed = !Self.noScreen
+        cursor.speed = taskNoDelay ? .instant : .normal
         taskNonstop = nonstop
         taskMode = mode
         taskAuto = auto
@@ -371,21 +375,21 @@ final class AgentController {
         if let warm {
             warm.adopt(prompt, onEvent: onEvent)
         } else {
-            runner.start(goal: prompt, tools: Array(taskMode.tools), modePrompt: taskMode.prompt(auto: taskAuto),
+            runner.start(goal: prompt, tools: Array(taskMode.tools), modePrompt: Self.modePrompt(taskMode, auto: taskAuto, noDelay: taskNoDelay),
                          model: currentModel, resume: resume, mcpConfig: session.configURL, onEvent: onEvent)
         }
     }
 
     // MARK: Ready ahead of time
 
-    nonisolated static func warmKey(auto: Bool, model: String) -> String { "work|\(auto)|\(model)" }
+    nonisolated static func warmKey(auto: Bool, model: String, noDelay: Bool = false) -> String { "work|\(auto)|\(model)|\(noDelay)" }
 
     /// Starts a Claude for the next /work task now (tool server and CLI, no message yet), so the
     /// task skips their start-up. Idempotent; stopped after `warmLifetime` unused. `nonstop`:
     /// for the demo's Run all (auto mode).
     func prewarm(nonstop: Bool = false) {
         let auto = Settings.handsFree || nonstop
-        let key = Self.warmKey(auto: auto, model: ModelRouting.model(Settings.model))
+        let key = Self.warmKey(auto: auto, model: ModelRouting.model(Settings.model), noDelay: Settings.noDelay)
         if let w = warm, w.key == key, w.runner?.isRunning != false {
             scheduleWarmExpiry()
             return
@@ -396,13 +400,15 @@ final class AgentController {
         session.router.mode = AgentMode.work.policy
         session.router.autoMode = auto
         session.router.cursor = cursor
+        session.router.noDelay = Settings.noDelay
+        session.router.screenAllowed = !Self.noScreen
         warm = (session, nil, key)
         scheduleWarmExpiry()
         Task { @MainActor in
             do { try await session.start() } catch { if self.warm?.session === session { self.warm = nil }; session.stop(); return }
             guard self.warm?.session === session else { session.stop(); return }
             let runner = AgentRunner()
-            runner.start(goal: nil, tools: Array(AgentMode.work.tools), modePrompt: AgentMode.work.prompt(auto: auto),
+            runner.start(goal: nil, tools: Array(AgentMode.work.tools), modePrompt: Self.modePrompt(.work, auto: auto, noDelay: Settings.noDelay),
                          model: ModelRouting.model(Settings.model), mcpConfig: session.configURL) { [weak self] event in
                 // Before a task takes it, only a failure matters: forget it.
                 if case .failed = event, let self, self.warm?.session === session { self.dropWarm() }
@@ -441,6 +447,17 @@ final class AgentController {
         let line = "start: " + startMarks.map { "\($0.0) \($0.1) ms" }.joined(separator: " · ")
         DemoLog.post(line, task: "timing")
         print("TIMING " + line)
+    }
+
+    private var taskNoDelay = false
+    /// Timed test runs (--no-screen): never borrow the real pointer or the front.
+    nonisolated static let noScreen = CommandLine.arguments.contains("--no-screen")
+
+    /// The mode's instructions, plus no-delay mode's.
+    static func modePrompt(_ mode: AgentMode, auto: Bool, noDelay: Bool) -> String {
+        let base = mode.prompt(auto: auto)
+        guard noDelay, mode == .work else { return base }
+        return base + "\n\nNo-delay mode: the user wants this done as fast as possible. Plan the whole task from the first look and do it in as few calls as you can: one steps call when the actions are known, with finish set to your summary when the steps' own results will show it worked (then no turn to check is needed). Only observe again when you must read something new."
     }
 
     nonisolated static let screenWaitText = "Waiting for a moment to use the screen…"

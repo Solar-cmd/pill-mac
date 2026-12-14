@@ -42,6 +42,9 @@ extension ToolRouter {
         return r ?? target()
     }
 
+    /// Fields a click only focuses.
+    static let focusableRoles: Set<String> = ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"]
+
     func retarget(_ t: AgentTarget) {
         lock.lock(); _retarget = t; lock.unlock()
         if let cursor { DispatchQueue.main.async { MainActor.assumeIsolated { cursor.ownerPID = t.pid } } }
@@ -213,6 +216,13 @@ extension ToolRouter {
                     }
                     return .json(out)
                 }
+            }
+            // A text field can't be pressed, but a single click on one only puts the caret in it:
+            // focus it through Accessibility instead of borrowing the pointer.
+            if !canPress, count == 1, Self.focusableRoles.contains(el.info.role),
+               AXUIElementSetAttributeValue(el.ref, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success {
+                note.extra["method"] = "AXFocused"
+                return .json(["clicked": id, "method": "AXFocused (the caret is in it; type to fill it)"])
             }
             // Accessibility can't do it: a real click, which moves the pointer, so ask first.
             let pr = Policy.Request(kind: .pointerClick, bundleID: req.bundleID, appName: name, windowTitle: req.windowTitle, element: facts)

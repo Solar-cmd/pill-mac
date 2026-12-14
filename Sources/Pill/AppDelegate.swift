@@ -183,6 +183,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         doubleShift.onTrigger = { [weak self] in self?.toggle() }
         doubleShift.start()
 
+        // Timed Run all with real Claude, in the demo window only (pair with --no-screen); writes a report.
+        if let i = CommandLine.arguments.firstIndex(of: "--demorun"), i + 1 < CommandLine.arguments.count {
+            let out = CommandLine.arguments[i + 1]
+            MainActor.assumeIsolated {
+                state.onOpenDemo?()
+                let finish = { (text: String) in
+                    let log = DemoLog.shared.lines.joined(separator: "\n")
+                    try? (text + "\n\n" + log + "\n").write(toFile: out, atomically: true, encoding: .utf8)
+                    NSApp.terminate(nil)
+                }
+                DemoWindow.current?.onRunAllFinished = { text in DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { finish(text) } }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 600) { finish("timed out after 10 minutes") }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { DemoWindow.current?.runAll() }
+            }
+            return
+        }
         if let i = CommandLine.arguments.firstIndex(of: "--demochoose"), i + 1 < CommandLine.arguments.count {
             MainActor.assumeIsolated { runDemoChooseTest(out: CommandLine.arguments[i + 1]) }
             return

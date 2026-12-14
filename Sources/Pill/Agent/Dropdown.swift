@@ -48,7 +48,13 @@ extension ToolRouter {
         let name = app.localizedName ?? "the app"
         let before = lookSnapshot(t)
         Dropdown.pressDetached(el.ref)
-        guard var menu = Dropdown.openMenu(of: el.ref) else {
+        // A menu that was just closing can swallow the press: try once more.
+        var opened = Dropdown.openMenu(of: el.ref, limit: 0.3)
+        if opened == nil {
+            Dropdown.pressDetached(el.ref)
+            opened = Dropdown.openMenu(of: el.ref, limit: 0.8)
+        }
+        guard var menu = opened else {
             return .error(ToolError("\(id)'s menu didn't open where Accessibility can see it; click \(id) without choose, then observe"))
         }
         let items = Dropdown.items(of: menu)

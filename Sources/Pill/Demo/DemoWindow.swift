@@ -177,6 +177,9 @@ final class DemoWindow: NSWindow {
         if runningIndex == nil { stopwatch.stringValue = Self.clock(Double(results[index]?.seconds ?? 0)) }
         let passed = results.values.filter(\.pass).count
         scoreLabel.stringValue = "Score: \(passed)/\(screens.count)"
+        // Lay the new screen out now: Claude's first look comes right after, and controls that
+        // shift into place a moment later would read as "moved since observe".
+        contentView?.layoutSubtreeIfNeeded()
     }
 
     @objc private func picked() { show(picker.indexOfSelectedItem) }
@@ -198,6 +201,22 @@ final class DemoWindow: NSWindow {
 
     @objc private func runOne() { runningAll = false; start(index) }
 
+    /// Timed test runs (--demorun): told when Run all ends, with a report.
+    var onRunAllFinished: ((String) -> Void)?
+    private var runTotal: TimeInterval = 0
+    func runAll() { runEvery() }
+
+    /// Per task: pass or fail and its time, then the total.
+    func report(total: TimeInterval) -> String {
+        var lines = screens.indices.map { i -> String in
+            let r = results[i]
+            return String(format: "%2d %-14@ %@ %5.1fs", i + 1, screens[i].name as NSString,
+                          r.map { $0.pass ? "pass" : "FAIL" } ?? "----", Double(r?.seconds ?? 0))
+        }
+        lines.append(String(format: "passed %d/%d in %.1fs", results.values.filter(\.pass).count, screens.count, total))
+        return lines.joined(separator: "\n")
+    }
+
     @objc private func runEvery() {
         runAllStarted = Date()
         DemoLog.shared.add("Run all started (\(screens.count) tasks)")
@@ -216,6 +235,7 @@ final class DemoWindow: NSWindow {
         DemoLog.shared.add("Task started: \(screens[i].name) (\(screens[i].level)) - \(screens[i].task)", task: screens[i].name)
         let goal = "In the \"\(Self.title)\" window: \(screens[i].task) Use only the controls below the task line."
         topControls.forEach { $0.isEnabled = false }
+        contentView?.layoutSubtreeIfNeeded()
         if onRun?(goal, runningAll) != true {
             topControls.forEach { $0.isEnabled = true }
             stopTicking()
@@ -239,15 +259,20 @@ final class DemoWindow: NSWindow {
         DemoLog.shared.add((stopped ? "Task stopped. " : "") + "Graded: \(pass ? "PASS" : "FAIL")" + (pass ? "" : " - \(why)") + " in \(Self.clock(took))", task: screens[i].name)
         show(i)
         resultLabel.stringValue = (pass ? "Passed" : "Not passed: \(why)") + " · " + Self.clock(Double(results[i]!.seconds))
+        runTotal = runAllStarted.map { Date().timeIntervalSince($0) } ?? 0
         guard runningAll, !stopped else {
-            if runningAll { DemoLog.shared.add("Run all stopped at task \(i + 1) (\(results.values.filter(\.pass).count)/\(screens.count) passed so far)") }
+            if runningAll {
+                DemoLog.shared.add("Run all stopped at task \(i + 1) (\(results.values.filter(\.pass).count)/\(screens.count) passed so far)")
+                onRunAllFinished?("stopped at task \(i + 1)\n" + report(total: runAllStarted.map { Date().timeIntervalSince($0) } ?? 0))
+            }
             runningAll = false; runAllStarted = nil; return
         }
         if i + 1 < screens.count {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.start(i + 1) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + (Settings.noDelay ? 0.05 : 0.3)) { [weak self] in self?.start(i + 1) }
         } else {
             runningAll = false
             runAllStarted = nil
+            onRunAllFinished?(report(total: runTotal))
             let passed = results.values.filter(\.pass).count
             let total = results.values.map(\.seconds).reduce(0, +)
             DemoLog.shared.add("Run all finished: \(passed)/\(screens.count) passed in \(total / 60)m \(total % 60)s")

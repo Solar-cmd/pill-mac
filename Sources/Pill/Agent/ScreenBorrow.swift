@@ -55,6 +55,9 @@ extension ToolRouter {
     /// opened is showing (giving the front back would close it).
     func borrowScreen(_ t: AgentTarget?, note: CallNote, focusWindow: Bool = false, actingIn: () -> pid_t? = { nil },
                       keepFront: () -> Bool = { false }, _ body: (_ interrupted: () -> Bool) -> ToolResult) -> ToolResult {
+        guard screenAllowed else {
+            return .error(ToolError("this run can't use the real pointer or bring windows forward; use an element_id way instead (click, type, choose), or finish"))
+        }
         let waitStarted = Date()
         let outcome = ScreenWait.wait(idleNeeded: screenIdleNeeded, limit: screenWaitLimit,
                                       lastInput: lastRealInput, cancelled: { self.isCancelled },

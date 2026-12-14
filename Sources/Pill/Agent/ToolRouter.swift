@@ -72,6 +72,12 @@ final class ToolRouter: ToolProvider, @unchecked Sendable {
     /// Draws where the agent is looking or acting; tests may run without one.
     var cursor: AgentCursor?
     var onFinish: ((_ summary: String, _ success: Bool) -> Void)?
+    /// /nodelay: shorter settle waits, and `steps` may finish the task.
+    var noDelay = false { didSet { Self.quickSettle = noDelay } }
+    /// Off for timed test runs (--no-screen): steps that need the real pointer or the front are refused.
+    var screenAllowed = true
+    /// Settling waits less (set while a /nodelay task runs).
+    nonisolated(unsafe) static var quickSettle = false
     var onCheckpoint: ((String) -> Void)?
     /// Every call, for the self-tests and the audit log.
     var onCall: ((_ tool: String, _ arguments: [String: Any], _ result: ToolResult) -> Void)?
@@ -177,7 +183,9 @@ final class ToolRouter: ToolProvider, @unchecked Sendable {
         ToolSpec(mutates: false, name: "steps",
                  help: "Do several actions in one call, in order, when you already know them from the latest observe (e.g. fill a form: type into each field, choose a dropdown option, tick a box, press Submit). Each step is checked and approved like its own tool call. Stops at the first step that fails or opens something new (a window, dialog or menu), and says which steps ran. Prefer this over one call per action.",
                  params: [.init(name: "steps", kind: .actions(tools: ToolRouter.stepTools, max: 12), required: true,
-                                help: "Up to 12 steps, each {\"tool\": \"click\"|\"type\"|\"key\"|\"scroll\", then that tool's own arguments}, e.g. [{\"tool\": \"type\", \"element_id\": \"e4\", \"text\": \"Jordan Lee\"}, {\"tool\": \"click\", \"element_id\": \"e9\", \"choose\": \"Canada\"}].")]),
+                                help: "Up to 12 steps, each {\"tool\": \"click\"|\"type\"|\"key\"|\"scroll\", then that tool's own arguments}, e.g. [{\"tool\": \"type\", \"element_id\": \"e4\", \"text\": \"Jordan Lee\"}, {\"tool\": \"click\", \"element_id\": \"e9\", \"choose\": \"Canada\"}]."),
+                         .init(name: "finish", kind: .string(maxLength: 2000), required: false,
+                               help: "No-delay mode only: the summary to finish the task with if every step succeeds, saving a turn. Ignored otherwise.")]),
         ToolSpec(mutates: true, name: "tab",
                  help: "Browsers: list the tabs in your window (which one is showing, and all their titles), or switch to a tab by part of its title. Works in the background through the browser's Next Tab command; use it instead of clicking tabs (some browsers' tab rows can't be pressed or are hidden). After a switch, observe to read the page.",
                  params: [
@@ -238,7 +246,7 @@ final class ToolRouter: ToolProvider, @unchecked Sendable {
         case "move", "highlight":
             result = await point(spec.name, arguments)
         case "steps":
-            result = await steps(arguments["steps"] as? [[String: Any]] ?? [])
+            result = await steps(arguments["steps"] as? [[String: Any]] ?? [], finish: arguments["finish"] as? String)
         case "wait":
             let ms = arguments["ms"] as? Int ?? 0
             try? await Task.sleep(for: .milliseconds(ms))
@@ -301,12 +309,30 @@ final class ToolRouter: ToolProvider, @unchecked Sendable {
             note.extra["followed_window"] = true
         }
         if !notes.isEmpty { result.add(note: notes.joined(separator: "; ")) }
+        if noDelay, ["click", "key"].contains(name), !result.isError, Self.changedView(result.object) {
+            // Saves the observe turn that would come next; IDs in it work at once.
+            let look = observe([:])
+            if !look.isError, look.imageJPEG == nil, var o = result.object {
+                o["observe"] = look.text
+                o["note"] = "the view changed; here is a fresh observe, no need to call observe"
+                result = .json(o)
+            }
+        }
         return result
+    }
+
+    /// A result whose `changed` shows a new view (several elements came or went, or a window followed).
+    nonisolated static func changedView(_ o: [String: Any]?) -> Bool {
+        guard let c = o?["changed"] as? [String: Any] else { return false }
+        let n = ((c["appeared"] as? [String])?.count ?? 0) + ((c["disappeared"] as? [String])?.count ?? 0)
+        return n >= 4 || c["window"] != nil
     }
 
     private func runTool(_ name: String, _ args: [String: Any], _ note: CallNote) -> ToolResult {
         switch name {
-        case "observe": return observe(args)
+        case "observe":
+            if !args.isEmpty { note.extra["args"] = args.map { "\($0.key)=\($0.value)" }.sorted().joined(separator: " ") }
+            return observe(args)
         case "click": return click(args, note)
         case "drag": return drag(args, note)
         case "hover": return hover(args, note)
@@ -530,7 +556,9 @@ final class ToolRouter: ToolProvider, @unchecked Sendable {
     /// If the two walks agree, the window held still all along; if not (something changed deeper
     /// down), it goes on walking every 50 ms until the walks hold still for 150 ms, as it always did.
     static func settled(_ target: AgentTarget, watching acted: AXUIElement? = nil) -> Perception.Snapshot? {
-        let deadline = Date().addingTimeInterval(0.8)
+        let quick = quickSettle
+        let deadline = Date().addingTimeInterval(quick ? 0.5 : 0.8)
+        let still: TimeInterval = quick ? 0.08 : 0.15
         let first = try? Perception.snapshot(target, maxElements: 300)
         var glance = Perception.glance(target, watching: acted)
         var stableSince = Date()
@@ -538,7 +566,7 @@ final class ToolRouter: ToolProvider, @unchecked Sendable {
             Thread.sleep(forTimeInterval: 0.05)
             let now = Perception.glance(target, watching: acted)
             if now != glance { stableSince = Date(); glance = now }
-            else if Date().timeIntervalSince(stableSince) >= 0.15 { break }
+            else if Date().timeIntervalSince(stableSince) >= still { break }
         }
         var last = try? Perception.snapshot(target, maxElements: 300)
         guard last?.digest != first?.digest else { return last }
@@ -547,7 +575,7 @@ final class ToolRouter: ToolProvider, @unchecked Sendable {
             Thread.sleep(forTimeInterval: 0.05)
             let now = try? Perception.snapshot(target, maxElements: 300)
             if now?.digest != last?.digest { stableSince = Date(); last = now }
-            else if Date().timeIntervalSince(stableSince) >= 0.15 { break }
+            else if Date().timeIntervalSince(stableSince) >= still { break }
         }
         return last
     }
