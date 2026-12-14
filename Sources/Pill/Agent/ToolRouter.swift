@@ -46,9 +46,9 @@ final class ToolRouter: ToolProvider, @unchecked Sendable {
     var _limit: String?
 
     /// Starts loop and budget tracking over, clearing any limit already hit.
-    func resetWatchdog(maxSteps: Int? = nil) {
+    func resetWatchdog(maxSteps: Int? = nil, auto: Bool = false) {
         lock.withLock {
-            _watchdog = Watchdog()
+            _watchdog = auto ? Watchdog.auto() : Watchdog()
             if let maxSteps { _watchdog.maxSteps = maxSteps }
             _limit = nil
         }
@@ -216,7 +216,8 @@ final class ToolRouter: ToolProvider, @unchecked Sendable {
         case "checkpoint":
             let note = args["note"] as? String ?? ""
             DispatchQueue.main.async { self.onCheckpoint?(note) }
-            return .json(["shown": true])
+            let (grew, left) = lock.withLock { (_watchdog.checkpoint(), _watchdog.stepsLeft) }
+            return .json(["shown": true, "budget_extended": grew, "steps_left": left])
         case "finish":
             let summary = args["summary"] as? String ?? ""
             let success = args["success"] as? Bool ?? false

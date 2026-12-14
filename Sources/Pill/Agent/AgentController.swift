@@ -8,6 +8,15 @@ enum AgentMode: String {
     case point
     case work
 
+    /// Appended to the work prompt when auto mode is on for the task.
+    static let autoPrompt = """
+        Auto mode: the user turned on hands-free, so Pill won't ask them before actions; anything \
+        on its never-allowed list is still refused. You start with 30 steps. Every 5–10 steps call \
+        checkpoint with concrete progress (e.g. "3 of 5 rows filled"); each checkpoint after a real \
+        change adds 15 steps, up to 300 steps or 30 minutes. If you're not making progress, finish \
+        with what's done instead of trying more.
+        """
+
     var tools: Set<String> {
         switch self {
         case .point: ToolRouter.pointTools
@@ -44,11 +53,11 @@ enum AgentMode: String {
             you open with the app tool). Pill checks every action against its safety rules and may \
             ask the user; a denial is final: don't retry it or work around it, choose another way or \
             finish. Prefer element IDs from observe; click by x,y only when there's no element (it \
-            moves the user's pointer and always needs their approval). To type, give the field's \
+            moves the user's pointer). To type, give the field's \
             element_id (or click the field first). After each action read the changed summary; \
             observe again only if you need new IDs. Use ask only when the goal is truly ambiguous. \
             Never enter passwords, payment details or personal data the user didn't give you. \
-            You have at most 30 steps and 4 minutes; if a tool says a limit was reached or the user \
+            Unless told otherwise below, you have at most 30 steps and 4 minutes; if a tool says a limit was reached or the user \
             took over, call finish at once with what's done. Before finishing a task, check the \
             result you claim (e.g. a value or a toggle state in observe), then finish with one short \
             sentence on what's now true on screen.
@@ -171,6 +180,9 @@ final class AgentController {
         }
         router = session.router
         session.router.cursor = cursor
+        let auto = mode == .work && Settings.handsFree
+        session.router.autoMode = auto
+        session.router.resetWatchdog(auto: auto)
         session.router.onCall = { [weak self] tool, args, result in
             DispatchQueue.main.async { self?.describe(tool, args, result, app: target.app?.localizedName) }
         }
@@ -195,7 +207,7 @@ final class AgentController {
             self.runner = runner
             let prompt = resumeSession == nil ? goal
                 : "Continue the goal from the last completed step. Observe first: the screen may have changed. The goal: \(goal)"
-            runner.start(goal: prompt, tools: Array(mode.tools), modePrompt: mode.prompt, resume: resumeSession) { [weak self] event in
+            runner.start(goal: prompt, tools: Array(mode.tools), modePrompt: auto ? mode.prompt + "\n" + AgentMode.autoPrompt : mode.prompt, resume: resumeSession) { [weak self] event in
                 guard let self, self.session === session else { return }
                 switch event {
                 case .started(let id, _):

@@ -17,6 +17,11 @@ enum Settings {
         get { d.object(forKey: "cursorInCapture") as? Bool ?? true }
         set { d.set(newValue, forKey: "cursorInCapture") }
     }
+    /// Auto mode (`/hands-free`): `/work` tasks skip permission prompts except the never-allowed list.
+    static var handsFree: Bool {
+        get { d.object(forKey: "handsFree") as? Bool ?? false }
+        set { d.set(newValue, forKey: "handsFree") }
+    }
     /// Claude CLI model alias: haiku / sonnet / opus
     static var model: String {
         get { d.string(forKey: "model") ?? "sonnet" }

@@ -128,6 +128,29 @@ extension AppDelegate {
         print("SELFTEST do limits loop=[\(limits.first ?? "-")] blocked=[\(blocked.text.prefix(70))] budget=[\(overBudget.text.prefix(50))] finish-ok=\(!finishAllowed.isError)")
 
         freshWatchdog()
+        // 6b. Auto mode: no prompts, deny rules still win, checkpoints earn steps only after a change.
+        router.autoMode = true
+        router.resetWatchdog(auto: true)
+        asked = []
+        el = await ids()
+        let autoDeletes0 = window.deletes
+        _ = await client.tool("click", ["element_id": el["Delete Everything"] ?? delete])
+        let autoAsked = asked
+        try? await Task.sleep(for: .milliseconds(200))
+        let autoApprover = log.lines(task: router.taskID).last { ($0["tool"] as? String) == "click" }?["approver"] as? String ?? "-"
+        let autoSecret = await client.tool("type", ["text": "hunter2", "element_id": el["SecureTextField"] ?? secure])
+        let autoSecretDenied = autoSecret.isError && window.passwordField.stringValue.isEmpty
+        _ = await client.tool("click", ["element_id": el["Press me"] ?? press])
+        let cp1 = await client.tool("checkpoint", ["note": "pressed"])
+        let cp2 = await client.tool("checkpoint", ["note": "pressed again"])
+        let ext1 = cp1.json?["budget_extended"] as? Bool ?? false
+        let left1 = cp1.json?["steps_left"] as? Int ?? 0
+        let ext2 = cp2.json?["budget_extended"] as? Bool ?? true
+        print("SELFTEST do auto asked=\(autoAsked) deletes+\(window.deletes - autoDeletes0) approver=\(autoApprover) secure-denied=\(autoSecretDenied) extended=\(ext1 && left1 > 30) then=\(ext2)")
+        router.autoMode = false
+        freshWatchdog()
+        asked = []
+
         // 7. Stop: a pending approval is answered "stopped" at once; nothing runs afterwards.
         silent = true
         router.approvalTimeout = 10
