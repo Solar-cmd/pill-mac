@@ -154,11 +154,14 @@ extension ToolRouter {
             showAction(at: center)
 
             let canPress = el.info.actions.contains("AXPress") && count == 1
+            // The window as it was after a press that did nothing: the pointer click's "before".
+            var afterPress: Perception.Snapshot?
             if canPress {
                 let before = try? Perception.snapshot(t, maxElements: 300)
                 if isCancelled { return .error(ToolError("the task was stopped")) }
                 let err = AXUIElementPerformAction(el.ref, kAXPressAction as CFString)
-                let changed = Self.changes(before, Self.settled(t))
+                afterPress = Self.settled(t)
+                let changed = Self.changes(before, afterPress)
                 // Apps often report a failure for a press that worked (Pill's own windows always
                 // do), so what the window did decides, not the error code.
                 if err == .success || changed["any"] as? Bool == true {
@@ -168,20 +171,25 @@ extension ToolRouter {
             }
             // Accessibility can't do it: a real click, which moves the pointer, so ask first.
             let pr = Policy.Request(kind: .pointerClick, bundleID: req.bundleID, appName: name, windowTitle: req.windowTitle, element: facts)
+            let asked = Date()
             if let e = gate(pr, action: "click “\(facts.label.isEmpty ? id : facts.label)” with your pointer", note: note) {
                 return .error(ToolError(canPress ? "pressing \(id) changed nothing, and \(e.message)" : e.message))
             }
-            return pointerClick(at: center, count: count, target: t, note: note)
+            // Reuse it only if the policy answered at once: while an approval waits, the window can change.
+            let fresh = Date().timeIntervalSince(asked) < 0.25 ? afterPress : nil
+            return pointerClick(at: center, count: count, target: t, note: note, before: fresh)
         case .success(.rect): return .error(ToolError("give element_id, or x and y"))
         }
     }
 
     /// Brings the app forward, waits for the user to be idle, clicks with tagged events, and
-    /// puts the pointer back where it was. Only after the user approved it.
-    private func pointerClick(at p: CGPoint, count: Int, target t: AgentTarget, note: CallNote) -> ToolResult {
+    /// puts the pointer back where it was. Only after the user approved it. `before` is a snapshot
+    /// just taken (by a press that did nothing); without one it takes its own.
+    private func pointerClick(at p: CGPoint, count: Int, target t: AgentTarget, note: CallNote,
+                              before known: Perception.Snapshot? = nil) -> ToolResult {
         guard t.app != nil else { return .error(ToolError("the app is no longer running")) }
         note.extra["method"] = "pointer"
-        let before = try? Perception.snapshot(t, maxElements: 300)
+        let before = known ?? (try? Perception.snapshot(t, maxElements: 300))
         bringForward(t)
         guard waitForIdle() else { return .error(ToolError("the user kept using the mouse or keyboard; click not done")) }
         if isCancelled { return .error(ToolError("the task was stopped")) }
@@ -367,15 +375,6 @@ extension ToolRouter {
                                  windowTitle: registry.windowTitle, element: focused.map(Self.facts), combo: combo)
         if let e = gate(req, action: "press \(combo)", note: note) { return .error(e) }
         if isCancelled { return .error(ToolError("the task was stopped")) }
-        let before = try? Perception.snapshot(t, maxElements: 300)
-
-        let modifiers: CGEventFlags = [.maskCommand, .maskControl, .maskAlternate]
-        guard !flags.intersection(modifiers).isEmpty else {
-            // Plain keys (return, tab, arrows, letters) reach the app's focused field in the background.
-            postKey(code, flags: flags, pid: t.pid)
-            note.extra["method"] = "keys"
-            return .json(["pressed": combo, "method": "keys", "changed": Self.changes(before, Self.settled(t))])
-        }
         // ⌘A in a text field: select everything through Accessibility, no focus change needed.
         if combo == "cmd+a", let f = Perception.attr(axApp, kAXFocusedUIElementAttribute) {
             let field = f as! AXUIElement
@@ -389,6 +388,15 @@ extension ToolRouter {
                     return .json(["pressed": combo, "method": "select all (Accessibility)", "selected_chars": n])
                 }
             }
+        }
+        let before = try? Perception.snapshot(t, maxElements: 300)
+
+        let modifiers: CGEventFlags = [.maskCommand, .maskControl, .maskAlternate]
+        guard !flags.intersection(modifiers).isEmpty else {
+            // Plain keys (return, tab, arrows, letters) reach the app's focused field in the background.
+            postKey(code, flags: flags, pid: t.pid)
+            note.extra["method"] = "keys"
+            return .json(["pressed": combo, "method": "keys", "changed": Self.changes(before, Self.settled(t))])
         }
         // Other shortcuts with ⌘/⌃/⌥ only reach the app in front: bring it forward first (asks).
         if NSWorkspace.shared.frontmostApplication?.processIdentifier != t.pid {
