@@ -108,6 +108,9 @@ final class AgentController {
     private(set) var currentModel = ModelRouting.fast
     private var escalated = false
     private var recentErrors: [Bool] = []
+    /// A step was denied (policy or the user): a stronger model can't get past that, so a
+    /// give-up after one doesn't escalate.
+    private var sawDenial = false
     private var taskMode: AgentMode = .work
     private var taskAuto = false
     private var launchContext: String?
@@ -277,11 +280,14 @@ final class AgentController {
         currentModel = mode == .work ? ModelRouting.fast : ModelRouting.strong(Settings.model)
         escalated = mode != .work
         recentErrors = []
+        sawDenial = false
         session.router.autoMode = auto
         session.router.resetWatchdog(auto: auto)
         session.router.onCall = { [weak self] tool, args, result in
             let isError = result.isError
+            let denied = isError && ModelRouting.isDenial(result.text)
             DispatchQueue.main.async {
+                if denied { MainActor.assumeIsolated { self?.sawDenial = true } }
                 self?.describe(tool, args, result, app: target.app?.localizedName)
                 MainActor.assumeIsolated { self?.noteResult(isError: isError, session: session) }
             }
@@ -360,7 +366,7 @@ final class AgentController {
     /// done). Once per task. Returns false when it can't (already escalated, or not running).
     @discardableResult
     private func escalate(_ why: String, session: AgentSession) -> Bool {
-        guard isRunning, self.session === session, !escalated, taskMode == .work, stopReason == nil else { return false }
+        guard isRunning, self.session === session, !escalated, taskMode == .work, stopReason == nil, !sawDenial else { return false }
         escalated = true
         let strong = ModelRouting.strong(Settings.model)
         currentModel = strong
@@ -562,4 +568,9 @@ final class PauseState: @unchecked Sendable {
 enum ModelRouting {
     static let fast = "haiku"
     static func strong(_ chosen: String) -> String { chosen == "opus" ? "opus" : "sonnet" }
+    /// Errors that mean "not allowed", not "couldn't": no model gets past these.
+    static func isDenial(_ text: String) -> Bool {
+        text.contains("denied by policy") || text.contains("denied by user") || text.contains("so it was denied")
+            || text.contains("isn't allowed") || text.contains("not allowed")
+    }
 }

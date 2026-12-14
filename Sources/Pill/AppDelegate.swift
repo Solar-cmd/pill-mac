@@ -67,7 +67,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         state.onSettingsChanged = { [weak self] in self?.applySettings() }
         MainActor.assumeIsolated {
             agent = AgentController()
-            agent.onStep = { [weak self] text in self?.state.agentStep(text) }
+            agent.onStep = { [weak self] text in
+                self?.state.agentStep(text)
+                DemoLog.post(text, task: "Pill")
+            }
             agent.onDone = { [weak self] text, success in
                 self?.state.agentDone(text, success: success)
                 MainActor.assumeIsolated { DemoWindow.current?.workFinished(stopped: false) }

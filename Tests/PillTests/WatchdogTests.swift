@@ -229,3 +229,9 @@ private func backspaces(_ steps: [TypingStep]) -> Int {
     let stale = AgentSession.staleConfigs(names) { $0 == 200 }
     #expect(stale == ["agent-mcp-100.json", "agent-mcp-100-3.json"])
 }
+
+@Test func deniedStepsDontEscalate() {
+    #expect(ModelRouting.isDenial(#"{"error":"denied by policy: secure field"}"#))
+    #expect(ModelRouting.isDenial("denied by user (hard to undo); don't retry this"))
+    #expect(!ModelRouting.isDenial("no element e9 on screen; observe again"))
+}
