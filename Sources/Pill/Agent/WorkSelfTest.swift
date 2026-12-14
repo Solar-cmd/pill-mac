@@ -256,6 +256,12 @@ extension AppDelegate {
         freshWatchdog()
         asked = []
 
+        // 6e. One window per task: pinned to window 1 while the user is in window 2 of the same app.
+        await runWindowPinScenario(client: client, router: router, window: window, asked: { asked }, clearAsked: { asked = [] })
+        _ = previous?.activate()
+        freshWatchdog()
+        asked = []
+
         // 7. Stop: a pending approval is answered "stopped" at once; nothing runs afterwards.
         silent = true
         router.approvalTimeout = 10
@@ -381,6 +387,98 @@ extension AppDelegate {
         let held = await client.tool("click", ["element_id": pad, "hold_ms": 700])
         print("SELFTEST work hold result=\(short(held)) held-at-least-700=\(window.probe.lastHeldMs >= 700) measured=\(window.probe.lastHeldMs) reported=\(held.json?["held_ms"] ?? "-") label=[\(label())] asked=\(asked())")
         clearAsked()
+    }
+
+    /// Two of Pill's test windows (`--work-script` 6e): the task is pinned to the first by its
+    /// Accessibility element, as a real task is, then the second becomes the key window, as when
+    /// the user moves to another window of the app Claude works in. No real pointer events: the
+    /// click is fed through the input monitor.
+    @MainActor
+    private func runWindowPinScenario(client: MCPTestClient, router: ToolRouter, window: AgentTestWindow,
+                                      asked: () -> [String], clearAsked: () -> Void) async {
+        router.resetWatchdog()
+        clearAsked()
+        var second: AgentTestWindow? = AgentTestWindow(title: AgentTestWindow.title + " 2")
+        guard let two = second else { return }
+        // Beside the first, never over it.
+        two.setFrameTopLeftPoint(NSPoint(x: window.frame.maxX + 30, y: window.frame.maxY))
+        window.orderFrontRegardless()
+        two.orderFrontRegardless()
+        try? await Task.sleep(for: .milliseconds(200))
+        let me = getpid()
+        func pin(_ title: String) async -> AgentTarget? {
+            await Task.detached {
+                (try? Perception.window(of: AgentTarget(pid: me, windowTitle: title))).map { AgentTarget(pid: me).pinned(to: $0) }
+            }.value
+        }
+        guard let pinned = await pin(AgentTestWindow.title) else {
+            print("SELFTEST work window-pin error=[test window not found]")
+            two.close()
+            return
+        }
+        let oldTarget = router.target
+        router.target = { pinned }
+
+        // The user goes to window 2: it becomes Pill's key window (Pill isn't brought forward).
+        window.nameField.stringValue = "one"
+        two.nameField.stringValue = "two"
+        window.makeFirstResponder(window.nameField)
+        two.makeKeyAndOrderFront(nil)
+        two.makeFirstResponder(two.nameField)
+        try? await Task.sleep(for: .milliseconds(150))
+        // What reading the app's focused window (the old way) would see now.
+        let appFront = await Task.detached { (try? Perception.window(of: AgentTarget(pid: me))).flatMap(Perception.title(of:)) ?? "-" }.value
+
+        // observe still reads window 1.
+        let seen = await client.tool("observe", [:])
+        let seenTitle = (seen.json?["window"] as? [String: Any])?["title"] as? String ?? "-"
+        let names = (seen.json?["elements"] as? [[String: Any]] ?? []).compactMap { $0["value"] as? String }
+        print("SELFTEST work window-observe error=\(seen.isError) title=[\(seenTitle)] reads-window1=\(names.contains("one") && !names.contains("two")) app-focused-window=[\(appFront)] id-found=\(pinned.windowID == window.windowNumber)")
+
+        // A plain key goes to window 1's field, never window 2's.
+        let one0 = window.nameField.stringValue, two0 = two.nameField.stringValue
+        let pressed = await client.tool("key", ["combo": "x"])
+        try? await Task.sleep(for: .milliseconds(250))
+        let one1 = window.nameField.stringValue, two1 = two.nameField.stringValue
+        print("SELFTEST work window-key error=\(pressed.isError)\(pressed.isError ? " [\(pressed.text.prefix(100))]" : "") method=\(pressed.json?["method"] ?? "-") window1-typed=\(one1 != one0) window2-untouched=\(two1 == two0) asked=\(asked())")
+        clearAsked()
+
+        // A click into window 2 doesn't pause the task; one into window 1 does.
+        let monitor = RealInputMonitor()
+        var decisions: [String: Bool] = [:]
+        let space = CoordinateSpace.current
+        func center(_ w: NSWindow) -> CGPoint {
+            let tl = space.topLeft(fromAppKit: CGPoint(x: w.frame.minX, y: w.frame.maxY))
+            return CGPoint(x: tl.x + w.frame.width / 2, y: tl.y + w.frame.height / 2)
+        }
+        window.orderFrontRegardless()
+        two.orderFrontRegardless()
+        try? await Task.sleep(for: .milliseconds(150))
+        let spots = ["window2": center(two), "window1": center(window)]
+        monitor.onRealInput = { event in
+            MainActor.assumeIsolated {
+                if let name = spots.first(where: { hypot($0.value.x - event.location.x, $0.value.y - event.location.y) < 1 })?.key {
+                    decisions[name] = RealInputMonitor.pausesTask(event, target: pinned)
+                }
+            }
+        }
+        monitor.inject(.init(kind: .click, location: spots["window2"]!))
+        monitor.inject(.init(kind: .click, location: spots["window1"]!))
+        let show = { (k: String) in decisions[k].map { "\($0)" } ?? "-" }
+        print("SELFTEST work window-click into-window2-pauses=\(show("window2")) into-window1-pauses=\(show("window1"))")
+
+        // Window 2 pinned, then closed: the task carries on in the app's front window and says so.
+        if let pinned2 = await pin(two.title) {
+            router.target = { pinned2 }
+            two.close()
+            second = nil
+            try? await Task.sleep(for: .milliseconds(300))
+            let after = await client.tool("observe", [:])
+            print("SELFTEST work window-closed error=\(after.isError)\(after.isError ? " [\(after.text.prefix(80))]" : "") note=[\(after.json?["window_note"] as? String ?? "-")]")
+        }
+        second?.close()
+        router.target = oldTarget
+        router.lock.withLock { router._retarget = nil }
     }
 
     @MainActor

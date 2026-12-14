@@ -304,8 +304,20 @@ extension ToolRouter {
         if t.pid == getpid() {
             // Pill's own test window: AppKit, not Accessibility calls into our own process.
             let title = Self.ownWindowTitle(t)
+            DispatchQueue.main.sync { NSApp.activate() }
+            if focus {
+                // Keys need Pill really in front, and macOS may decline a plain activate while you're
+                // busy elsewhere: then through Accessibility, as for other apps (on the main thread:
+                // in-process calls are answered on the calling thread).
+                let deadline = Date().addingTimeInterval(0.3)
+                while NSWorkspace.shared.frontmostApplication?.processIdentifier != t.pid && Date() < deadline { Thread.sleep(forTimeInterval: 0.03) }
+                if NSWorkspace.shared.frontmostApplication?.processIdentifier != t.pid {
+                    DispatchQueue.main.sync {
+                        _ = AXUIElementSetAttributeValue(AXUIElementCreateApplication(t.pid), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+                    }
+                }
+            }
             DispatchQueue.main.sync {
-                NSApp.activate()
                 guard let w = NSApp.windows.first(where: { $0.title == title }) else { return }
                 if focus { w.makeKeyAndOrderFront(nil) } else { w.orderFrontRegardless() }
             }
