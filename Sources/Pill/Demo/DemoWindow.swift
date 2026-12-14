@@ -39,6 +39,7 @@ final class DemoWindow: NSWindow {
                    styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
         title = Self.title
         isReleasedWhenClosed = false
+        acceptsMouseMovedEvents = true   // so the pill can follow the pointer over this window
         minSize = NSSize(width: 640, height: 480)
 
         picker.target = self

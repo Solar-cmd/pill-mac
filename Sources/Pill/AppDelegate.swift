@@ -17,6 +17,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var pillTopLeft = NSPoint.zero
     var settledFrames = 0
     var mouseMonitor: Any?
+    /// Global monitors never see events sent to Pill's own windows (the demo window), so each
+    /// watcher also has a local monitor for those.
+    var localMouseMonitor: Any?
+    var localClickMonitor: Any?
     var termSource: DispatchSourceSignal?
     /// Whether your typing goes to the pill. Tracked here because a non-activating panel can
     /// still report itself as key after you click into another app.
@@ -359,9 +363,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             mouseMonitor = NSEvent.addGlobalMonitorForEvents(
                 matching: [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
             ) { [weak self] _ in self?.wakeTracking() }
+            localMouseMonitor = NSEvent.addLocalMonitorForEvents(
+                matching: [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
+            ) { [weak self] e in
+                if e.window !== self?.panel { self?.wakeTracking() }
+                return e
+            }
         } else if !on, let m = mouseMonitor {
             NSEvent.removeMonitor(m)
             mouseMonitor = nil
+            if let l = localMouseMonitor { NSEvent.removeMonitor(l) }
+            localMouseMonitor = nil
         }
     }
 
@@ -371,9 +383,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             clickMonitor = NSEvent.addGlobalMonitorForEvents(
                 matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
             ) { [weak self] _ in self?.releaseKeyboard() }
+            localClickMonitor = NSEvent.addLocalMonitorForEvents(
+                matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+            ) { [weak self] e in
+                if e.window !== self?.panel { self?.releaseKeyboard() }   // a click in the pill keeps its keys
+                return e
+            }
         } else if !on, let m = clickMonitor {
             NSEvent.removeMonitor(m)
             clickMonitor = nil
+            if let l = localClickMonitor { NSEvent.removeMonitor(l) }
+            localClickMonitor = nil
         }
     }
 
