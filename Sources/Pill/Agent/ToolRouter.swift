@@ -245,7 +245,7 @@ final class ToolRouter: ToolProvider, @unchecked Sendable {
             result = .json(["waited_ms": ms])
         default:
             let queue = spec.mutates ? mutations : reads
-            let own = target()?.pid == getpid()
+            let own = currentTarget()?.pid == getpid()
             result = await withCheckedContinuation { cont in
                 queue.async { cont.resume(returning: OwnApp.serially(own) { self.run(spec.name, arguments, note) }) }
             }
@@ -498,7 +498,7 @@ final class ToolRouter: ToolProvider, @unchecked Sendable {
         case .success(.point(let p)): rect = CGRect(origin: p, size: .zero)
         case .success(.rect(let r)): rect = r
         case .success(.element(let id)):
-            let own = target()?.pid == getpid()
+            let own = currentTarget()?.pid == getpid()
             let resolved = await withCheckedContinuation { cont in
                 reads.async { cont.resume(returning: OwnApp.serially(own) { self.registry.resolve(id) }) }
             }

@@ -48,7 +48,7 @@ extension ToolRouter {
         let name = app.localizedName ?? "the app"
         let before = lookSnapshot(t)
         Dropdown.pressDetached(el.ref)
-        guard let menu = Dropdown.openMenu(of: el.ref) else {
+        guard var menu = Dropdown.openMenu(of: el.ref) else {
             return .error(ToolError("\(id)'s menu didn't open where Accessibility can see it; click \(id) without choose, then observe"))
         }
         let items = Dropdown.items(of: menu)
@@ -57,18 +57,32 @@ extension ToolRouter {
             Dropdown.cancel(menu)
             return .error(ToolError("\(id) has no option “\(wanted)”; its options: " + titles.prefix(40).map { "“\($0)”" }.joined(separator: ", ")))
         }
-        let item = items[k]
-        guard (Perception.attr(item, kAXEnabledAttribute) as? Bool) != false else {
+        guard (Perception.attr(items[k], kAXEnabledAttribute) as? Bool) != false else {
             Dropdown.cancel(menu)
             return .error(ToolError("“\(titles[k])” is disabled in \(id)'s menu"))
         }
         // The option is its own decision (an item may be risky even if the dropdown isn't).
+        var item = items[k]
         if let info = Perception.info(item) {
             let req = Policy.Request(kind: .click, bundleID: app.bundleIdentifier ?? "", appName: name,
                                      windowTitle: registry.windowTitle, element: Self.facts(info))
+            // Asking takes a while, and answering in the pill would close the menu: close it
+            // first, ask, then open it again for the pick.
+            let asks: Bool
+            if case .ask = Policy.evaluate(req, policyContext(rules: rules())) { asks = true } else { asks = false }
+            if asks { Dropdown.cancel(menu) }
             if let e = gate(req, action: "choose “\(titles[k])” in “\(el.info.label.isEmpty ? id : el.info.label)”", note: note) {
-                Dropdown.cancel(menu)
+                if !asks { Dropdown.cancel(menu) }
                 return .error(e)
+            }
+            if asks {
+                Dropdown.pressDetached(el.ref)
+                guard let again = Dropdown.openMenu(of: el.ref),
+                      let k2 = TaskWindow.pick(Dropdown.titles(Dropdown.items(of: again)), matching: titles[k]) else {
+                    return .error(ToolError("\(id)'s menu didn't open again after approval; observe and try again"))
+                }
+                menu = again
+                item = Dropdown.items(of: again)[k2]
             }
         }
         if isCancelled { Dropdown.cancel(menu); return .error(ToolError("the task was stopped")) }

@@ -123,6 +123,10 @@ final class AgentRunner {
     /// Gives a runner started without a message (warm) its task: events now go to `onEvent`.
     func adopt(_ goal: String, onEvent: @escaping (Event) -> Void) {
         handler.call = onEvent
+        guard isWaiting else {   // it exited while the task was getting ready
+            DispatchQueue.main.async { onEvent(.failed("Claude stopped before the task started; try again.")) }
+            return
+        }
         send(goal)
     }
 

@@ -13,6 +13,8 @@ final class AgentSession {
     nonisolated(unsafe) private static var baseInUse = false
     nonisolated(unsafe) private static var counter = 0
     private var holdsBase = false
+    /// Stopped (maybe while start was still waiting): start then tears down what it made.
+    private var stopped = false
 
     static var supportDirectory: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -51,6 +53,7 @@ final class AgentSession {
         Self.removeStaleConfigs()
         server = MCPServer(tools: router)
         try await server.start()
+        if stopped { server.stop(); throw CancellationError() }
         configURL = Self.lock.withLock {
             if !Self.baseInUse { Self.baseInUse = true; holdsBase = true; return Self.configURL }
             Self.counter += 1
@@ -60,6 +63,7 @@ final class AgentSession {
     }
 
     func stop() {
+        stopped = true
         server?.stop()
         if holdsBase { Self.lock.withLock { Self.baseInUse = false }; holdsBase = false }
     }

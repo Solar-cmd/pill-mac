@@ -6,6 +6,8 @@ import AppKit
 extension AppDelegate {
     /// At most this many tasks at once (each is a claude CLI).
     static let maxSideTasks = 5
+    /// What a side task stopped by the user (Esc, /stop) reports; a limit or failure says otherwise.
+    static let stoppedByYou = "Stopped by you."
 
     @MainActor var runningSideTasks: Int { sideAgents.filter { $0.isRunning }.count }
 
@@ -82,7 +84,7 @@ extension AppDelegate {
         for a in sideAgents where a.isRunning {
             let done = a.onDone
             a.stop()
-            done?("Stopped by you.", false)
+            done?(Self.stoppedByYou, false)
         }
         sideAgents.removeAll()
         promptQueue.removeAll()
@@ -92,7 +94,10 @@ extension AppDelegate {
     @MainActor
     func updateSideFootnote() {
         let n = runningSideTasks
-        guard n > 0 else { return }
+        guard n > 0 else {
+            if state.footnote?.hasSuffix("/stop stops all") == true { state.footnote = nil }
+            return
+        }
         if state.isLoading || !state.isShown { return }
         state.footnote = "\(n) task\(n == 1 ? "" : "s") running side by side · /stop stops all"
     }

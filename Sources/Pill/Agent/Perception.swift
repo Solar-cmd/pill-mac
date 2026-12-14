@@ -331,17 +331,36 @@ final class ElementRegistry {
     /// The observed window's title (for the policy's settings-pane check).
     private(set) var windowTitle = ""
 
+    /// The same element keeps its ID from one observe to the next; new ones get new numbers. So an
+    /// ID Claude remembers never silently points at a different element after the window
+    /// changes. IDs from the previous observe still work while their element exists.
+    private var idOf: [AXUIElement: String] = [:]
+    private var previous: [String: (info: ElementInfo, ref: AXUIElement)] = [:]
+    private var nextID = 1
+
     func replace(with snapshot: Perception.Snapshot, target: AgentTarget) -> [String] {
         lock.lock(); defer { lock.unlock() }
-        entries = [:]
+        if let old = self.target, old.pid != target.pid {   // another app: start over
+            idOf = [:]; previous = [:]; entries = [:]
+        }
+        let current = entries.filter { $0.key.hasPrefix("e") }
         self.target = target
         windowTitle = snapshot.windowTitle
+        var fresh: [String: (info: ElementInfo, ref: AXUIElement)] = [:]
+        var newIDOf: [AXUIElement: String] = [:]
         var ids: [String] = []
-        for (i, e) in snapshot.elements.enumerated() {
-            let id = "e\(i + 1)"
-            entries[id] = e
+        for e in snapshot.elements {
+            var id = idOf[e.ref] ?? ""
+            if id.isEmpty || fresh[id] != nil { id = "e\(nextID)"; nextID += 1 }
+            fresh[id] = e
+            newIDOf[e.ref] = id
             ids.append(id)
         }
+        // One observe back stays reachable (resolve re-reads it and refuses it if gone or moved).
+        previous = current.filter { fresh[$0.key] == nil }
+        idOf = newIDOf
+        for (id, e) in previous where idOf[e.ref] == nil { idOf[e.ref] = id }
+        entries = fresh.merging(previous) { new, _ in new }
         return ids
     }
 

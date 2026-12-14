@@ -245,6 +245,8 @@ final class AgentController {
         let reused = mode == .work && launch.session == nil
             ? takeWarm(Self.warmKey(auto: auto, model: currentModel)) : nil
         let session = reused?.session ?? AgentSession()
+        // Owned by this task from now on, so a stop during start-up stops it too.
+        if let r = reused?.runner { runner = r }
         session.router.allowed = mode.tools
         session.router.mode = mode.policy
         session.router.target = { target }
@@ -317,6 +319,7 @@ final class AgentController {
                 if reused == nil { try await session.start() }
                 self.mark(reused == nil ? "tools" : "tools (ready)")
             } catch {
+                guard self.session === session else { return }   // stopped meanwhile
                 self.finish("Couldn't start Pill's tool server: \(error.localizedDescription)", success: false)
                 return
             }

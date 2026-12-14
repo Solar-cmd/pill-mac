@@ -233,13 +233,13 @@ final class AppState: ObservableObject {
     /// Bumped by every cancel/new message, so slow async work (a screenshot) can tell it's stale.
     var requestID = 0
 
-    func cancel() {
+    func cancel(keepAgent: Bool = false) {
         requestID += 1
         deltaBuffer = ""
         flushScheduled = false
         claude.cancel()
         local.cancel()
-        onStopAgent?()
+        if !keepAgent { onStopAgent?() }
         isLoading = false
     }
 
@@ -336,7 +336,9 @@ final class AppState: ObservableObject {
         if !message.text.hasPrefix("/") { refusedLocalWork = nil }
         // Enter on the message that was just answered does nothing, unless it failed: then it retries.
         guard !message.text.isEmpty, !showingAnsweredMessage || error != nil else { return }
-        startNewMessage()
+        // /parallel: a new /work while a task runs goes beside it, so that task keeps running.
+        let besideRunning = Settings.parallel && agentRunning() && message.text.lowercased().hasPrefix("/work ")
+        startNewMessage(keepAgent: besideRunning)
 
         var q = message.text
         var detailed = false
@@ -377,8 +379,8 @@ final class AppState: ObservableObject {
     }
 
     /// Clears the previous answer before a new message.
-    private func startNewMessage() {
-        cancel()
+    private func startNewMessage(keepAgent: Bool = false) {
+        cancel(keepAgent: keepAgent)
         isCommandOutput = false
         lastSubmitted = input
         answer = ""

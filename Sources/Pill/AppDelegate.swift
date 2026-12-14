@@ -139,7 +139,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     guard let self else { return false }
                     return self.startSideTask(goal: goal, target: AgentTarget(pid: getpid(), windowTitle: windowTitle),
                                               nonstop: true, label: label) { text, _ in
-                        done(text.hasPrefix("Stopped"))
+                        done(text == AppDelegate.stoppedByYou)
                     } != nil
                 }
             }

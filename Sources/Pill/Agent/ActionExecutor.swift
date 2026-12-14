@@ -44,6 +44,7 @@ extension ToolRouter {
 
     func retarget(_ t: AgentTarget) {
         lock.lock(); _retarget = t; lock.unlock()
+        if let cursor { DispatchQueue.main.async { MainActor.assumeIsolated { cursor.ownerPID = t.pid } } }
         Perception.exposeWebContent(t.pid)
         noteStartWindows(t.pid)       // popups already open in the app are never Claude's
     }
