@@ -50,6 +50,16 @@ final class AgentCursor {
     private(set) var crossings = 0
 
     var isShown: Bool { !overlays.isEmpty }
+    /// The app Claude is working in: over another app's window the cursor turns translucent.
+    var ownerPID: pid_t?
+    var coverTimer: Timer?
+    var covered = false
+    func setOverlaysAlpha(_ a: CGFloat) {
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = Self.reduceMotion ? 0 : 0.15
+            overlays.forEach { $0.animator().alphaValue = a }
+        }
+    }
 
     init() {
         screenObserver = NotificationCenter.default.addObserver(
@@ -100,6 +110,7 @@ final class AgentCursor {
         }
         position = target
         screenIndex = destScreen
+        updateCover()
     }
 
     /// Rings a global top-left rectangle, with a label beside it (never over it). Returns once
@@ -148,6 +159,7 @@ final class AgentCursor {
         overlays = []
         position = nil
         state = .idle
+        stopWatchingCover()
     }
 
     private func cancelHide() {
@@ -165,6 +177,8 @@ final class AgentCursor {
     private func ensureOverlays() {
         guard overlays.isEmpty else { return }
         overlays = NSScreen.screens.map { CursorOverlay(screen: $0, state: state, inCapture: includeInCapture) }
+        covered = false   // new overlays start opaque; the next check fades them if needed
+        watchCover()
     }
 
     /// A display was plugged in, removed or rearranged: rebuild and keep the cursor where it was

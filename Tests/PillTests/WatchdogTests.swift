@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Testing
 @testable import Pill
@@ -236,4 +237,21 @@ private func backspaces(_ steps: [TypingStep]) -> Int {
     #expect(!TypingPlan.looksLikeCode("Team lunch is Friday at 12:30 at Rosa's."))
     #expect(!TypingPlan.looksLikeCode("Hi Dana,\n\nThe invoice number is INV-2291 (paid in full).\n\nThanks"))
     #expect(!TypingPlan.looksLikeCode("Jordan Lee"))
+}
+
+@Test func cursorFadesOnlyUnderAnotherAppsWindow() {
+    func w(_ pid: Int, _ r: CGRect, layer: Int = 0, alpha: Double = 1) -> [String: Any] {
+        [kCGWindowOwnerPID as String: pid, kCGWindowLayer as String: layer, kCGWindowAlpha as String: alpha,
+         kCGWindowBounds as String: r.dictionaryRepresentation as! [String: Any]]
+    }
+    let app: pid_t = 100
+    let appWin = w(100, CGRect(x: 0, y: 0, width: 800, height: 600))
+    let other = w(200, CGRect(x: 300, y: 200, width: 400, height: 300))
+    let p = CGPoint(x: 400, y: 300)
+    #expect(!CursorCover.isCovered(p, owner: app, windows: [appWin]))
+    #expect(CursorCover.isCovered(p, owner: app, windows: [other, appWin]))               // other app in front
+    #expect(!CursorCover.isCovered(p, owner: app, windows: [appWin, other]))              // Claude's app in front
+    #expect(!CursorCover.isCovered(CGPoint(x: 50, y: 50), owner: app, windows: [other, appWin]))   // not over it
+    #expect(!CursorCover.isCovered(p, owner: app, windows: [w(300, .infinite, layer: 25), appWin]))  // menu bar, overlays
+    #expect(!CursorCover.isCovered(p, owner: app, windows: [w(200, CGRect(x: 0, y: 0, width: 900, height: 900), alpha: 0), appWin]))
 }

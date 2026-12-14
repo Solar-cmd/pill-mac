@@ -263,6 +263,7 @@ final class AgentController {
         }
         router = session.router
         session.router.cursor = cursor
+        cursor.ownerPID = target.pid
         let nonstop = nonstopNext
         nonstopNext = false
         taskNonstop = nonstop
