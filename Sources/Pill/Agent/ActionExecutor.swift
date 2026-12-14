@@ -179,11 +179,17 @@ extension ToolRouter {
                 if let e = gate(pr, action: "\(verb) “\(shown)” with your pointer", note: note) { return .error(e) }
                 return pointerClick(at: CGPoint(x: el.info.frame.midX, y: el.info.frame.midY), style: style, target: t, note: note)
             }
+            if let c = args["choose"] as? String, !c.isEmpty, !Dropdown.roles.contains(el.info.role) {
+                return .error(ToolError("choose is for dropdowns (pop-up and menu buttons); \(id) is \(el.info.role.replacingOccurrences(of: "AX", with: ""))"))
+            }
             let req = Policy.Request(kind: .click, bundleID: app.bundleIdentifier ?? "", appName: name,
                                      windowTitle: registry.windowTitle, element: facts)
             if let e = gate(req, action: "click “\(facts.label.isEmpty ? id : facts.label)”", note: note) { return .error(e) }
             let center = CGPoint(x: el.info.frame.midX, y: el.info.frame.midY)
             showAction(at: center)
+            if let wanted = (args["choose"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !wanted.isEmpty {
+                return choose(id, el, wanted: wanted, target: t, app: app, note: note)
+            }
 
             let canPress = el.info.actions.contains("AXPress") && count == 1
             // The window as it was after a press that did nothing: the pointer click's "before".
@@ -198,7 +204,13 @@ extension ToolRouter {
                 // do), so what the window did decides, not the error code.
                 if err == .success || changed["any"] as? Bool == true {
                     note.extra["method"] = "AXPress"
-                    return .json(["clicked": id, "method": "AXPress", "changed": changed])
+                    var out: [String: Any] = ["clicked": id, "method": "AXPress", "changed": changed]
+                    // A dropdown's menu opened: its items with IDs, so no observe is needed to pick one.
+                    if Dropdown.roles.contains(el.info.role), let menu = openedMenu(by: el.ref, target: t, look: afterPress) {
+                        out["menu_items"] = menu
+                        out["note"] = "the menu is open: click one of these IDs (other IDs were renewed). Next time, click the dropdown with choose to pick in one step"
+                    }
+                    return .json(out)
                 }
             }
             // Accessibility can't do it: a real click, which moves the pointer, so ask first.

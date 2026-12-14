@@ -122,6 +122,7 @@ final class ToolRouter: ToolProvider, @unchecked Sendable {
                     .init(name: "button", kind: .choice(["left", "right"]), required: false, help: "right for a right-click (context menu). Default left."),
                     .init(name: "modifiers", kind: .list(modifierNames), required: false, help: "Keys held during the click, e.g. [\"cmd\"]. Uses the pointer."),
                     .init(name: "hold_ms", kind: .integer(min: 0, max: 5000), required: false, help: "Press and hold this long before releasing (left button, single click). Uses the pointer. Default 0."),
+                    .init(name: "choose", kind: .string(maxLength: 200), required: false, help: "For a dropdown (PopUpButton or MenuButton): the option to pick, e.g. \"Canada\". Opens its menu and picks the option in one step; use this instead of clicking the dropdown and then its item."),
                  ]),
         ToolSpec(mutates: true, name: "drag",
                  help: dragHelp + " Always needs the user's approval; dropping on the Trash is flagged as hard to undo.",
