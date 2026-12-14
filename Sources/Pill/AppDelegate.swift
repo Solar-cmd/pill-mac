@@ -25,6 +25,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var keyCapture: KeyCapture!
     var askedForTrust = false
     var clickMonitor: Any?
+    /// Clicking anywhere hands the keyboard back (off in self-tests, so your clicks can't disturb them).
+    var releasesKeysOnClick = false
     /// Claude's cursor and agent tasks (/work). Main-thread only, like everything here.
     var agent: AgentController!
     /// While borrowing keys: watches for a password field turning on secure input.
@@ -95,10 +97,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         link.add(to: .main, forMode: .common)
         link.isPaused = true
         displayLink = link
-        // Mouse movement can be watched without any permission; it resumes tracking after a pause.
-        mouseMonitor = NSEvent.addGlobalMonitorForEvents(
-            matching: [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
-        ) { [weak self] _ in self?.wakeTracking() }
 
         doubleShift.onTrigger = { [weak self] in self?.toggle() }
         doubleShift.start()
@@ -124,9 +122,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
             if app?.processIdentifier != ProcessInfo.processInfo.processIdentifier { self?.releaseKeyboard() }
         }
-        clickMonitor = NSEvent.addGlobalMonitorForEvents(
-            matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
-        ) { [weak self] _ in self?.releaseKeyboard() }
+        releasesKeysOnClick = true
 
         // No Dock or menu bar icon, so open once on launch to show it's running.
         present()
@@ -192,6 +188,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel.orderFrontRegardless()       // never activates Pill or makes the panel key
         if takeFocus { focus() }
         displayLink?.isPaused = !followCursor
+        watchMouse(followCursor)
+        doubleShift.recheck(retry: true)   // e.g. Accessibility was just granted
         state.prepare()   // start Claude (or the local model) while you type
         DispatchQueue.main.async {
             self.panel.alphaValue = 1
@@ -204,6 +202,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func focus() {
         askForTrustOnce()
         pillHasKeys = true
+        if releasesKeysOnClick { watchClicks(true) }
         panel.makeFirstResponder(state.textView)
         // Secure input (a focused password field) hides keystrokes from event taps, so they'd go
         // to that field instead. Take the keyboard then, and say why.
@@ -255,6 +254,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         secureInputTimer?.invalidate()
         secureInputTimer = nil
         pillHasKeys = false
+        watchClicks(false)
         state.keysWithoutFocus = false
         caretView?.drawsCaretWithoutFocus = false
         if panel.isKeyWindow { panel.resignKey() }
@@ -313,6 +313,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.panel.displayIfNeeded()
             self.panel.orderOut(nil)
             self.displayLink?.isPaused = true
+            self.watchMouse(false)
+        }
+    }
+
+    /// Mouse movement can be watched without any permission; it resumes tracking after a pause.
+    /// Only while the pill is out and following the pointer, so moving the mouse costs nothing otherwise.
+    func watchMouse(_ on: Bool) {
+        if on, mouseMonitor == nil {
+            mouseMonitor = NSEvent.addGlobalMonitorForEvents(
+                matching: [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
+            ) { [weak self] _ in self?.wakeTracking() }
+        } else if !on, let m = mouseMonitor {
+            NSEvent.removeMonitor(m)
+            mouseMonitor = nil
+        }
+    }
+
+    /// A click anywhere hands the keyboard back; watched only while the pill holds it.
+    func watchClicks(_ on: Bool) {
+        if on, clickMonitor == nil {
+            clickMonitor = NSEvent.addGlobalMonitorForEvents(
+                matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+            ) { [weak self] _ in self?.releaseKeyboard() }
+        } else if !on, let m = clickMonitor {
+            NSEvent.removeMonitor(m)
+            clickMonitor = nil
         }
     }
 

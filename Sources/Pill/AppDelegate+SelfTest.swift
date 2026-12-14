@@ -318,6 +318,8 @@ extension AppDelegate {
                         self.typeKey(String(UnicodeScalar(27)), code: 53)              // Esc
                         self.after(0.4) {
                             print("SELFTEST keystest esc shown=\(self.state.isShown) visible=\(self.panel.isVisible) keys=\(self.pillHasKeys)")
+                            // What still runs while hidden (see DoubleShiftDetector for its modes).
+                            print("SELFTEST keystest hidden mouseMonitor=\(self.mouseMonitor != nil) clickMonitor=\(self.clickMonitor != nil) doubleShift=\(self.doubleShift.mode)")
                             exit(0)
                         }
                     }
