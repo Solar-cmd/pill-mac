@@ -130,6 +130,12 @@ struct ToolResult {
 
     static func error(_ e: ToolError) -> ToolResult { ToolResult(text: e.message, isError: true) }
 
+    /// Adds a note about the task's window (it closed, or Claude followed a new one): a
+    /// `window_note` field in a structured result, after the message in a plain one.
+    mutating func add(note: String) {
+        if object != nil { object?["window_note"] = note } else { text = text + " (note: \(note))" }
+    }
+
     static func json(_ object: Any) -> ToolResult {
         guard let dict = object as? [String: Any] else { return ToolResult(text: encode(object)) }
         var r = ToolResult(text: "")

@@ -257,7 +257,26 @@ final class ToolRouter: ToolProvider, @unchecked Sendable {
         return tripped
     }
 
+    /// Actions that can open a window Claude may then follow (`followNewWindow`).
+    static let opensWindows: Set<String> = ["click", "key", "type", "drag"]
+
     private func run(_ name: String, _ args: [String: Any], _ note: CallNote) -> ToolResult {
+        guard !["ask", "checkpoint", "finish"].contains(name) else { return runTool(name, args, note) }
+        // The task's window: still open? If not, carry on in the app's front window and say so.
+        let windowNote = keepWindow()
+        let before = Self.opensWindows.contains(name) ? windowsBeforeAction() : nil
+        let started = Date()
+        var result = runTool(name, args, note)
+        var notes = [windowNote].compactMap { $0 }
+        if let before, !result.isError, let followed = followNewWindow(before: before, since: started) {
+            notes.append(followed)
+            note.extra["followed_window"] = true
+        }
+        if !notes.isEmpty { result.add(note: notes.joined(separator: "; ")) }
+        return result
+    }
+
+    private func runTool(_ name: String, _ args: [String: Any], _ note: CallNote) -> ToolResult {
         switch name {
         case "observe": return observe(args)
         case "click": return click(args, note)

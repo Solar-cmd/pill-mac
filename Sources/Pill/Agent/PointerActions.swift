@@ -191,7 +191,7 @@ extension ToolRouter {
 
         return borrowScreen(t, note: note) { interrupted in
             if isCancelled { return .error(ToolError("the task was stopped")) }
-            guard Self.windowOwner(at: from.point) == t.pid else {
+            guard Self.lands(at: from.point, in: t) else {
                 return .error(ToolError("another window covers where the drag starts, so Pill didn't drag; observe again"))
             }
             // With the app in front, what's under the drop spot must still be what was approved.
@@ -295,7 +295,7 @@ extension ToolRouter {
 
         return borrowScreen(t, note: note) { interrupted in
             if isCancelled { return .error(ToolError("the task was stopped")) }
-            guard Self.windowOwner(at: p) == t.pid else {
+            guard Self.lands(at: p, in: t) else {
                 return .error(ToolError("another window covers that spot, so Pill didn't hover; observe again"))
             }
             showAction(at: p, pulse: false)       // Claude's cursor glides there and stays

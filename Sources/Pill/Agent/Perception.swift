@@ -1,11 +1,24 @@
 import AppKit
 import ApplicationServices
 
-/// The window the agent works in: an app, and optionally a window title to pick among its
-/// windows. Normally the frontmost app's focused window; tests point it at Pill's test window.
+/// The window the agent works in: an app, and the task's own window in it (`window`, pinned
+/// when the task starts: see `TaskWindow`), or a window title to pick it by (the self-tests point
+/// it at Pill's test window that way). With neither, the app's focused window.
 struct AgentTarget {
     let pid: pid_t
     var windowTitle: String?
+    /// The task's window. Tools observe and act here even when the user is in another window of
+    /// the same app, or the app isn't in front.
+    var window: AXUIElement?
+    /// Its CGWindowID, when found, for telling input into it from input into the app's other windows.
+    var windowID: Int?
+
+    init(pid: pid_t, windowTitle: String? = nil, window: AXUIElement? = nil, windowID: Int? = nil) {
+        self.pid = pid
+        self.windowTitle = windowTitle
+        self.window = window
+        self.windowID = windowID
+    }
 
     static func frontmost() -> AgentTarget? {
         NSWorkspace.shared.frontmostApplication.map { AgentTarget(pid: $0.processIdentifier) }
@@ -105,6 +118,8 @@ enum Perception {
             }
             return w
         }
+        // The task's own window while it's open (see `ToolRouter.keepWindow` for when it closes).
+        if let w = target.window, isAlive(w) { return w }
         for name in [kAXFocusedWindowAttribute, kAXMainWindowAttribute] {
             if let v = attr(app, name), CFGetTypeID(v) == AXUIElementGetTypeID() {
                 return v as! AXUIElement

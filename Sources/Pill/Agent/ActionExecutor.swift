@@ -62,9 +62,7 @@ extension ToolRouter {
         note.target = [r.appName, r.element.map { "\($0.role.replacingOccurrences(of: "AX", with: "")) “\($0.label)”" }, r.combo]
             .compactMap { $0 }.joined(separator: " · ")
         let rules = self.rules()
-        let context = Policy.Context(mode: mode, approvedApps: approvedApps, secureInput: IsSecureEventInputEnabled(),
-                                     screenLocked: Self.screenLocked(), rules: rules, auto: autoMode)
-        switch Policy.evaluate(r, context) {
+        switch Policy.evaluate(r, policyContext(rules: rules)) {
         case .allow:
             note.decision = "allow"
             note.approver = rules.contains(r.ruleKey) || rules.contains(r.appRuleKey) ? "rule" : "policy"
@@ -104,6 +102,18 @@ extension ToolRouter {
                 return ToolError("the task was stopped")
             }
         }
+    }
+
+    /// What the policy knows about this task right now.
+    func policyContext(rules: Set<String>? = nil) -> Policy.Context {
+        Policy.Context(mode: mode, approvedApps: approvedApps, secureInput: IsSecureEventInputEnabled(),
+                       screenLocked: Self.screenLocked(), rules: rules ?? self.rules(), auto: autoMode)
+    }
+
+    /// Whether two reads describe the same element, as far as the policy can tell.
+    static func sameFacts(_ a: ElementInfo, _ b: ElementInfo?) -> Bool {
+        guard let b else { return false }
+        return facts(a) == facts(b)
     }
 
     private func waitForApproval(_ a: Approval) -> Approval.Answer {
@@ -218,8 +228,9 @@ extension ToolRouter {
         var menuOpen = false
         return borrowScreen(t, note: note, keepFront: { menuOpen }) { interrupted in
             if isCancelled { return .error(ToolError("the task was stopped")) }
-            // Only ever click the app that was approved: if another window covers that spot, don't.
-            guard Self.windowOwner(at: p) == t.pid else {
+            // Only ever click the task's window: if another window covers that spot (another app's,
+            // or another of this app's, which may be the user's), don't.
+            guard Self.lands(at: p, in: t) else {
                 return .error(ToolError("another window covers that spot, so Pill didn't click; observe again"))
             }
             if let label = style.label { showLabeled(label, at: p) } else { showAction(at: p) }
@@ -285,14 +296,18 @@ extension ToolRouter {
     }
 
     /// Brings the approved app forward. macOS may decline a plain activate while you're busy
-    /// in another app, so it also raises the window through Accessibility.
-    func bringForward(_ t: AgentTarget) {
+    /// in another app, so it also raises the window through Accessibility. The window raised is
+    /// the task's own (not whichever of the app's windows the user was in); `focus` also makes it
+    /// the app's main and key window, so keys go there.
+    func bringForward(_ t: AgentTarget, focus: Bool = false) {
         guard let app = t.app else { return }
         if t.pid == getpid() {
             // Pill's own test window: AppKit, not Accessibility calls into our own process.
+            let title = Self.ownWindowTitle(t)
             DispatchQueue.main.sync {
                 NSApp.activate()
-                NSApp.windows.first { $0.title == (t.windowTitle ?? AgentTestWindow.title) }?.orderFrontRegardless()
+                guard let w = NSApp.windows.first(where: { $0.title == title }) else { return }
+                if focus { w.makeKeyAndOrderFront(nil) } else { w.orderFrontRegardless() }
             }
             Thread.sleep(forTimeInterval: 0.15)
             return
@@ -303,6 +318,10 @@ extension ToolRouter {
         while !isFront() && Date() < deadline { Thread.sleep(forTimeInterval: 0.03) }
         if let win = try? Perception.window(of: t) {
             AXUIElementPerformAction(win, kAXRaiseAction as CFString)
+            if focus {
+                AXUIElementSetAttributeValue(win, kAXMainAttribute as CFString, kCFBooleanTrue)
+                AXUIElementSetAttributeValue(win, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+            }
         }
         if !isFront() {
             AXUIElementSetAttributeValue(AXUIElementCreateApplication(t.pid), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
@@ -314,7 +333,10 @@ extension ToolRouter {
 
     /// The app whose window is frontmost at a global top-left point, skipping Pill's own
     /// click-through overlays (Claude's cursor, the pill).
-    static func windowOwner(at p: CGPoint) -> pid_t? {
+    static func windowOwner(at p: CGPoint) -> pid_t? { windowHit(at: p)?.pid }
+
+    /// The window frontmost at a global top-left point, as `windowOwner` finds it.
+    static func windowHit(at p: CGPoint) -> RealInputMonitor.Hit? {
         let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
         for w in list {
             guard let pid = (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
@@ -323,7 +345,7 @@ extension ToolRouter {
             let layer = (w[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0
             let alpha = (w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1
             if alpha < 0.05 || (pid == getpid() && layer > 0) { continue }
-            return pid
+            return RealInputMonitor.Hit(pid: pid, number: (w[kCGWindowNumber as String] as? NSNumber)?.intValue ?? 0, layer: layer)
         }
         return nil
     }
@@ -342,11 +364,11 @@ extension ToolRouter {
             case .success(let r): field = r.ref; info = r.info
             }
         } else {
-            let axApp = AXUIElementCreateApplication(t.pid)
-            guard let f = Perception.attr(axApp, kAXFocusedUIElementAttribute) else {
-                return .error(ToolError("nothing has focus in \(app.localizedName ?? "the app"); give element_id or click a field first"))
+            // What has focus counts only in the task's window, never in another of the app's.
+            guard let f = focusedElement(in: t) else {
+                return .error(ToolError("nothing has focus in your window of \(app.localizedName ?? "the app"); give element_id or click a field first"))
             }
-            field = f as! AXUIElement
+            field = f
             info = Perception.info(field)
         }
         let facts = info.map(Self.facts) ?? Policy.Element()
@@ -400,7 +422,8 @@ extension ToolRouter {
                 case .insert(let chunk):
                     _ = Self.onMain(own) { AXUIElementSetAttributeValue(field, kAXSelectedTextAttribute as CFString, chunk as CFString) }
                 case .backspace(let n):
-                    if !Self.onMain(own, { Self.deleteBack(n, in: field) }) {
+                    // Real Delete keys only where they reach the task's window.
+                    if !Self.onMain(own, { Self.deleteBack(n, in: field) }), keysReach(t) {
                         for _ in 0..<n { postKey(CGKeyCode(kVK_Delete), flags: [], pid: t.pid) }
                     }
                 }
@@ -411,7 +434,27 @@ extension ToolRouter {
             return .json(Self.typedResult(text, method: "AXSelectedText", before: before, after: after))
         }
 
-        // Key events straight to the app's process: no focus change, no pointer.
+        // Key events straight to the app's process: no focus change, no pointer. They land in the
+        // app's key window, so if that isn't the task's, the window is brought forward first.
+        if keysReach(t) { return typeKeys(plan, text: text, field: field, before: before, target: t, note: note, interrupted: { false }) }
+        if NSWorkspace.shared.frontmostApplication?.processIdentifier != t.pid {
+            let fr = Policy.Request(kind: .appActivate, bundleID: req.bundleID, appName: req.appName, windowTitle: req.windowTitle)
+            if let e = gate(fr, action: "bring \(req.appName) forward to type", note: note) { return .error(e) }
+        }
+        return borrowScreen(t, note: note, focusWindow: true) { interrupted in
+            guard keysReach(t) else {
+                return .error(ToolError("your window in \(req.appName) couldn't be brought to the front, so nothing was typed"))
+            }
+            return typeKeys(plan, text: text, field: field, before: before, target: t, note: note, interrupted: interrupted)
+        }
+    }
+
+    /// Types `plan` with key events posted to the app (which lands in its key window: the task's).
+    /// `interrupted`: stop before the next key (the user, while the screen is borrowed).
+    private func typeKeys(_ plan: [TypingStep], text: String, field: AXUIElement, before: String?,
+                          target t: AgentTarget, note: CallNote, interrupted: () -> Bool) -> ToolResult {
+        let own = t.pid == getpid()
+        let stopped = ToolResult.error(ToolError("the task was stopped partway through typing"))
         let src = CGEventSource(stateID: .privateState)
         func send(_ s: String) {
             var chunk: [UInt16] = []
@@ -434,6 +477,7 @@ extension ToolRouter {
         }
         for step in plan {
             if isCancelled { return stopped }
+            if interrupted() { return .error(Self.interrupted("typing (partway through)")) }
             switch step {
             case .pause(let s): Thread.sleep(forTimeInterval: s)
             case .insert(let chunk): send(chunk)
@@ -483,16 +527,16 @@ extension ToolRouter {
             return .error(ToolError("unknown key combo “\(combo)”; use names like return, tab, escape, delete, left, f5, a, 1 with cmd/shift/option/ctrl"))
         }
         guard let t = currentTarget(), let app = t.app else { return .error(ToolError("no app to send keys to")) }
-        let axApp = AXUIElementCreateApplication(t.pid)
-        let focused = (Perception.attr(axApp, kAXFocusedUIElementAttribute)).flatMap { Perception.info($0 as! AXUIElement) }
+        // The focused element counts only in the task's window, never in another of the app's.
+        let focusedEl = focusedElement(in: t)
+        let focused = focusedEl.flatMap(Perception.info)
         let req = Policy.Request(kind: .key, bundleID: app.bundleIdentifier ?? "", appName: app.localizedName ?? "the app",
                                  windowTitle: registry.windowTitle, element: focused.map(Self.facts), combo: combo)
         if let e = gate(req, action: "press \(combo)", note: note) { return .error(e) }
         if isCancelled { return .error(ToolError("the task was stopped")) }
         showLabeled(Self.keyLabel(combo), on: focused?.frame ?? (try? Perception.window(of: t)).flatMap { Perception.info($0)?.frame })
         // ⌘A in a text field: select everything through Accessibility, no focus change needed.
-        if combo == "cmd+a", let f = Perception.attr(axApp, kAXFocusedUIElementAttribute) {
-            let field = f as! AXUIElement
+        if combo == "cmd+a", let field = focusedEl {
             var settable: DarwinBoolean = false
             AXUIElementIsAttributeSettable(field, kAXSelectedTextRangeAttribute as CFString, &settable)
             if settable.boolValue, let n = (Perception.attr(field, kAXNumberOfCharactersAttribute) as? NSNumber)?.intValue {
@@ -507,24 +551,53 @@ extension ToolRouter {
         let before = try? Perception.snapshot(t, maxElements: 300)
 
         let modifiers: CGEventFlags = [.maskCommand, .maskControl, .maskAlternate]
-        guard !flags.intersection(modifiers).isEmpty else {
-            // Plain keys (return, tab, arrows, letters) reach the app's focused field in the background.
-            postKey(code, flags: flags, pid: t.pid)
-            note.extra["method"] = "keys"
-            return .json(["pressed": combo, "method": "keys", "changed": Self.changes(before, Self.settled(t))])
+        let plain = flags.intersection(modifiers).isEmpty
+        if plain {
+            // Plain keys (return, tab, arrows, letters) reach the app's focused field in the
+            // background, but only while the task's window is the app's key window: otherwise
+            // they'd land in another of its windows, maybe the user's.
+            if keysReach(t) {
+                postKey(code, flags: flags, pid: t.pid)
+                note.extra["method"] = "keys"
+                return .json(["pressed": combo, "method": "keys", "changed": Self.changes(before, Self.settled(t))])
+            }
+            // Return or space on a focused button: press it through Accessibility instead.
+            if ["return", "enter", "space"].contains(combo), let button = focusedEl, focused?.role == "AXButton",
+               focused?.actions.contains("AXPress") == true,
+               AXUIElementPerformAction(button, kAXPressAction as CFString) == .success {
+                note.extra["method"] = "AXPress"
+                return .json(["pressed": combo, "method": "AXPress (focused button)", "changed": Self.changes(before, Self.settled(t, watching: button))])
+            }
         }
-        // Other shortcuts with ⌘/⌃/⌥ only reach the app in front: bringing it forward asks first,
-        // then the screen is borrowed (once the user is idle) and given back after.
+        // Shortcuts with ⌘/⌃/⌥ only reach the app in front, and plain keys only its key window:
+        // bringing it forward asks first, then the screen is borrowed (once the user is idle), the
+        // task's window raised and focused, and everything given back after.
         if NSWorkspace.shared.frontmostApplication?.processIdentifier != t.pid {
             let fr = Policy.Request(kind: .appActivate, bundleID: req.bundleID, appName: req.appName, windowTitle: req.windowTitle)
             if let e = gate(fr, action: "bring \(req.appName) forward to press \(combo)", note: note) { return .error(e) }
         }
-        return borrowScreen(t, note: note) { interrupted in
+        return borrowScreen(t, note: note, focusWindow: true) { interrupted in
             guard NSWorkspace.shared.frontmostApplication?.processIdentifier == t.pid else {
                 return .error(ToolError("\(req.appName) couldn't be brought to the front, so \(combo) wasn't pressed"))
             }
+            guard keysReach(t) else {
+                return .error(ToolError("your window in \(req.appName) couldn't be brought to the front, so \(combo) wasn't pressed"))
+            }
+            // Focus may have moved with the window: the policy's checks on what has it still hold.
+            if let now = focusedElement(in: t).flatMap(Perception.info), !Self.sameFacts(now, focused) {
+                var again = req
+                again.element = Self.facts(now)
+                if case .deny(let why) = Policy.evaluate(again, policyContext()) {
+                    return .error(ToolError("denied by policy: \(why)"))
+                }
+            }
             if interrupted() {
                 return .error(isCancelled ? ToolError("the task was stopped") : Self.interrupted("\(combo) (not pressed)"))
+            }
+            if plain {
+                postKey(code, flags: flags, pid: t.pid)
+                note.extra["method"] = "keys-window"
+                return .json(["pressed": combo, "method": "keys (your window brought forward)", "changed": Self.changes(before, Self.settled(t))])
             }
             let src = CGEventSource(stateID: .privateState)
             for down in [true, false] {
@@ -606,6 +679,11 @@ extension ToolRouter {
         } else if let x = args["x"] as? Int, let y = args["y"] as? Int {
             var hit: AXUIElement?
             if AXUIElementCopyElementAtPosition(AXUIElementCreateApplication(t.pid), Float(x), Float(y), &hit) == .success { start = hit }
+            // Only a view in the task's window: that spot may be in another of the app's windows (the user's).
+            if t.window != nil, let el = start, let task = try? Perception.window(of: t),
+               let w = Perception.window(containing: el), !Perception.same(w, task) {
+                return .error(ToolError("that spot is in another of \(app.localizedName ?? "the app")'s windows, not yours; scroll by element_id"))
+            }
         }
         guard let area = start.flatMap(Self.scrollArea(around:)) ?? (try? Perception.window(of: t)).flatMap(Self.largestScrollArea) else {
             return .error(ToolError("found nothing to scroll here"))

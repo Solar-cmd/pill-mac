@@ -6,8 +6,9 @@ import CoreGraphics
 /// It only listens (a tap can't change or drop events), and only runs while a task does, so
 /// nothing is watching while Claude is idle.
 ///
-/// It catches the panic hotkey, and a real click, scroll or key into the task's app pauses the
-/// task: the user has taken over there. Input into other apps doesn't (see `pausesTask`).
+/// It catches the panic hotkey, and a real click, scroll or key into the task's window pauses the
+/// task: the user has taken over there. Input into other windows, of that app or others, doesn't
+/// (see `pausesTask`).
 final class RealInputMonitor: @unchecked Sendable {
     enum Kind: Equatable {
         case own      // Pill made it
@@ -41,22 +42,32 @@ final class RealInputMonitor: @unchecked Sendable {
         let location: CGPoint
     }
 
-    /// Whether the user's input goes to the app Claude is working in, so the task should pause.
-    /// A key counts when the task's app is in front; a click or scroll when the window under it
-    /// (`windowOwner`, from `windowOwner(at:)`) is one of that app's. Input anywhere else doesn't.
-    static func pausesTask(_ kind: Input.Kind, frontmost: pid_t?, windowOwner: pid_t?, target: pid_t) -> Bool {
+    /// The topmost window at a point: whose it is, which (CGWindowID) and its layer (0: a normal window).
+    struct Hit: Equatable {
+        let pid: pid_t
+        let number: Int
+        var layer = 0
+    }
+
+    /// Whether the user's input goes to the window Claude is working in, so the task should pause.
+    /// A key counts when the task's app is in front and the task's window is its key window
+    /// (`keyWindowIsTask`); a click or scroll when the topmost window under it (`hit`, from
+    /// `windowHit(at:)`) is the task's window (`taskWindow`, its CGWindowID; when that's unknown,
+    /// any of the app's windows). Input into the app's other windows, or other apps, doesn't.
+    static func pausesTask(_ kind: Input.Kind, frontmost: pid_t?, keyWindowIsTask: Bool, hit: Hit?,
+                           target: pid_t, taskWindow: Int?) -> Bool {
         switch kind {
-        case .key: frontmost == target
-        case .click, .scroll: windowOwner == target
+        case .key: return frontmost == target && keyWindowIsTask
+        case .click, .scroll:
+            guard let hit, hit.pid == target else { return false }
+            return taskWindow.map { $0 == hit.number } ?? true
         }
     }
 
-    /// Who gets a click at `p` (global top-left): the owner of the topmost on-screen window that
-    /// contains it, from a `CGWindowListCopyWindowInfo` list (front to back). See-through windows
-    /// and `skip` (Pill's click-through overlays: Claude's cursor) are passed over. Pill's own
-    /// windows are its own (`ownPID`) only when they're `ownTarget` (the self-tests' window);
-    /// any other Pill window, like the pill, belongs to no app's task: nil.
-    static func windowOwner(at p: CGPoint, in list: [[String: Any]], skip: Set<Int>, ownPID: pid_t, ownTarget: Int?) -> pid_t? {
+    /// The topmost on-screen window that contains `p` (global top-left), from a
+    /// `CGWindowListCopyWindowInfo` list (front to back). See-through windows and `skip` (Pill's
+    /// click-through overlays: Claude's cursor) are passed over.
+    static func windowHit(at p: CGPoint, in list: [[String: Any]], skip: Set<Int>) -> Hit? {
         for w in list {
             guard let pid = (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
                   let b = w[kCGWindowBounds as String] as? NSDictionary,
@@ -64,28 +75,70 @@ final class RealInputMonitor: @unchecked Sendable {
             let number = (w[kCGWindowNumber as String] as? NSNumber)?.intValue ?? 0
             let alpha = (w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1
             if alpha < 0.05 || skip.contains(number) { continue }
-            if pid == ownPID { return number == ownTarget ? pid : nil }
-            return pid
+            return Hit(pid: pid, number: number, layer: (w[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0)
         }
         return nil
     }
 
-    /// The live lookup for `windowOwner(at:in:…)`. Main thread (it reads Pill's own windows).
-    @MainActor
-    static func windowOwner(at p: CGPoint, target: AgentTarget) -> pid_t? {
-        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-        let me = getpid()
-        let skip = Set(NSApp.windows.filter(\.ignoresMouseEvents).map(\.windowNumber))
-        let own = target.pid == me ? NSApp.windows.first { $0.title == (target.windowTitle ?? AgentTestWindow.title) }?.windowNumber : nil
-        return windowOwner(at: p, in: list, skip: skip, ownPID: me, ownTarget: own)
+    /// The front-most normal (layer 0) window of `pid` in a front-to-back list: its key window,
+    /// when it's the app in front.
+    static func frontWindow(of pid: pid_t, in list: [[String: Any]]) -> Int? {
+        for w in list where (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == pid {
+            let layer = (w[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0
+            let alpha = (w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1
+            if layer == 0, alpha >= 0.05 { return (w[kCGWindowNumber as String] as? NSNumber)?.intValue }
+        }
+        return nil
     }
 
-    /// `pausesTask` for a live event, with the frontmost app and the window under the point.
+    /// The task window's CGWindowID: pinned with it, or for Pill's own test window, its number.
+    /// Main thread (it reads Pill's own windows).
+    @MainActor
+    static func taskWindowID(_ target: AgentTarget) -> Int? {
+        if let id = target.windowID { return id }
+        guard target.pid == getpid() else { return nil }
+        let title = target.windowTitle ?? AgentTestWindow.title
+        return NSApp.windows.first { $0.title == title }?.windowNumber
+    }
+
+    /// Whether the task's window is its app's key window, for a key typed while that app is in
+    /// front. Asked through Accessibility (briefly), else from the window list; true when the
+    /// task's window isn't known (any key into the app counts, as before). Main thread.
+    @MainActor
+    static func keyWindowIsTask(_ target: AgentTarget, list: () -> [[String: Any]]) -> Bool {
+        if target.pid == getpid() {
+            guard let id = taskWindowID(target) else { return true }
+            return NSApp.keyWindow?.windowNumber == id
+        }
+        if let w = target.window {
+            let app = AXUIElementCreateApplication(target.pid)
+            AXUIElementSetMessagingTimeout(app, 0.1)
+            var v: AnyObject?
+            if AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &v) == .success,
+               let v, CFGetTypeID(v) == AXUIElementGetTypeID() {
+                return CFEqual(v, w)
+            }
+        }
+        guard let id = target.windowID, let front = frontWindow(of: target.pid, in: list()) else { return true }
+        return front == id
+    }
+
+    /// `pausesTask` for a live event, with the frontmost app, its key window and the window under
+    /// the point. Main thread.
     @MainActor
     static func pausesTask(_ input: Input, target: AgentTarget) -> Bool {
         let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        let owner = input.kind == .key ? nil : windowOwner(at: input.location, target: target)
-        return pausesTask(input.kind, frontmost: front, windowOwner: owner, target: target.pid)
+        let list = { CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? [] }
+        if input.kind == .key {
+            guard front == target.pid else { return false }
+            return pausesTask(.key, frontmost: front, keyWindowIsTask: keyWindowIsTask(target, list: list), hit: nil,
+                              target: target.pid, taskWindow: nil)
+        }
+        let skip = Set(NSApp.windows.filter(\.ignoresMouseEvents).map(\.windowNumber))
+        let hit = windowHit(at: input.location, in: list(), skip: skip)
+        // Pill's own windows other than the test window (the pill) are no task's.
+        let id = taskWindowID(target) ?? (hit?.pid == getpid() ? -1 : nil)
+        return pausesTask(input.kind, frontmost: front, keyWindowIsTask: false, hit: hit, target: target.pid, taskWindow: id)
     }
 
     var onPanic: (() -> Void)?

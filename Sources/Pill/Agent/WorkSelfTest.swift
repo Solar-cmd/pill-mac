@@ -201,7 +201,7 @@ extension AppDelegate {
         }
         monitor.stop()
         let pointer1 = CGEvent(source: nil)?.location ?? .zero
-        let keyHere = RealInputMonitor.pausesTask(.key, frontmost: getpid(), windowOwner: nil, target: getpid())
+        let keyHere = RealInputMonitor.pausesTask(.key, frontmost: getpid(), keyWindowIsTask: true, hit: nil, target: getpid(), taskWindow: nil)
         print("SELFTEST work takeover-where tap=\(tapped) over-task-window=\(decided(inside)) beside-it=\(decided(beside)) pointer-moved=\(hypot(pointer1.x - pointer0.x, pointer1.y - pointer0.y) > 1) key-into-task-app=\(keyHere)")
 
         // 6c. Loops and budgets: the same action three times, changing nothing, trips it; then only finish runs.

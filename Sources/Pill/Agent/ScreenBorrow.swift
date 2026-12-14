@@ -44,15 +44,17 @@ enum ScreenWait {
 
 extension ToolRouter {
     /// Runs a step that needs the screen: waits for the user to be idle (`ScreenWait`), notes the
-    /// app in front, brings the target forward, runs `body`, and gives the front back to that app
-    /// if it wasn't the target. `body` gets `interrupted`: true once the user does anything (or
+    /// app in front, brings the target forward (raising the task's window; `focusWindow` also makes
+    /// it the app's key window, for keys), runs `body`, and gives the front back to that app if it
+    /// wasn't the target. If it was, but the user was in another of its windows, that window goes
+    /// back in front. `body` gets `interrupted`: true once the user does anything (or
     /// Stop), so it stops before its next event. Called after the policy gate.
     /// `t` nil: nothing to bring forward (the step opens an app itself); `actingIn` then names
     /// the app the step ended up in, so the front is given back only if it was another one.
     /// `keepFront` (asked after `body`): leave the target in front, e.g. while a context menu it
     /// opened is showing (giving the front back would close it).
-    func borrowScreen(_ t: AgentTarget?, note: CallNote, actingIn: () -> pid_t? = { nil }, keepFront: () -> Bool = { false },
-                      _ body: (_ interrupted: () -> Bool) -> ToolResult) -> ToolResult {
+    func borrowScreen(_ t: AgentTarget?, note: CallNote, focusWindow: Bool = false, actingIn: () -> pid_t? = { nil },
+                      keepFront: () -> Bool = { false }, _ body: (_ interrupted: () -> Bool) -> ToolResult) -> ToolResult {
         let waitStarted = Date()
         let outcome = ScreenWait.wait(idleNeeded: screenIdleNeeded, limit: screenWaitLimit,
                                       lastInput: lastRealInput, cancelled: { self.isCancelled },
@@ -66,9 +68,13 @@ extension ToolRouter {
         case .go, .wait: break
         }
         let previous = DispatchQueue.main.sync { NSWorkspace.shared.frontmostApplication }
+        // The user's window in the target app, if they're in that app (put back in front after).
+        let userWindow = t.flatMap { t in
+            previous?.processIdentifier == t.pid ? userFrontWindow(t) : nil
+        }
         let borrowed = Date()
         note.extra["borrowed_screen"] = true
-        if let t { bringForward(t) }
+        if let t { bringForward(t, focus: focusWindow) }
         let interrupted = { [self] in
             isCancelled || (lastRealInput().map { $0 > borrowed } ?? false)
         }
@@ -77,8 +83,43 @@ extension ToolRouter {
             note.extra["front_kept"] = true
         } else if let previous, previous.processIdentifier != (t?.pid ?? actingIn()), !previous.isTerminated {
             giveFrontBack(to: previous)
+        } else if let t, let userWindow {
+            giveWindowBack(userWindow, in: t)
+            note.extra["window_given_back"] = true
         }
         return result
+    }
+
+    /// One of the app's windows, by Accessibility element or, in Pill itself, by title.
+    enum AppWindow {
+        case ax(AXUIElement)
+        case own(String)
+    }
+
+    /// The app's focused window when it isn't the task's own (`TaskWindow.toRestore`): the window
+    /// the user is in.
+    private func userFrontWindow(_ t: AgentTarget) -> AppWindow? {
+        if t.pid == getpid() {
+            let task = Self.ownWindowTitle(t)
+            let key = DispatchQueue.main.sync { (NSApp.keyWindow ?? NSApp.mainWindow)?.title }
+            return TaskWindow.toRestore(previousApp: t.pid, target: t.pid, previousWindow: key, task: task, same: ==).map { .own($0) }
+        }
+        let task = try? Perception.window(of: t)
+        return TaskWindow.toRestore(previousApp: t.pid, target: t.pid, previousWindow: Perception.appWindow(t.pid, kAXFocusedWindowAttribute),
+                                    task: task, same: Perception.same).map { .ax($0) }
+    }
+
+    /// Puts the user's window back in front of its app after a borrowed step, and makes it the
+    /// app's key window again.
+    private func giveWindowBack(_ w: AppWindow, in t: AgentTarget) {
+        switch w {
+        case .own(let title):
+            DispatchQueue.main.sync { NSApp.windows.first { $0.title == title }?.makeKeyAndOrderFront(nil) }
+        case .ax(let win):
+            AXUIElementPerformAction(win, kAXRaiseAction as CFString)
+            AXUIElementSetAttributeValue(win, kAXMainAttribute as CFString, kCFBooleanTrue)
+            AXUIElementSetAttributeValue(win, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        }
     }
 
     /// The error for a step the user interrupted by using the computer.

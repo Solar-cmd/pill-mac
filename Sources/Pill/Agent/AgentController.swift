@@ -168,6 +168,11 @@ final class AgentController {
         return Launch(prompt: goal, session: nil)
     }
 
+    /// The first message: the goal, then which window the task works in.
+    nonisolated static func opening(_ prompt: String, window: String?) -> String {
+        window.map { "\(prompt)\n\n\($0)" } ?? prompt
+    }
+
     nonisolated static let noTargetMessage = "No app is in front for Claude to work in. Click into an app, then try again."
 
     /// Returns false if a task is already running (one at a time). `followUp`: continue the
@@ -272,9 +277,16 @@ final class AgentController {
                 return
             }
             guard self.session === session else { return }      // stopped meanwhile
+            // The task's window: the app's focused one now (off the main thread: Accessibility).
+            let router = session.router
+            let context = await Task.detached { () -> String? in
+                guard let t = router.pinWindow(), let app = t.app?.localizedName else { return nil }
+                return TaskWindow.context(app: app, title: (try? Perception.window(of: t)).flatMap(Perception.title(of:)))
+            }.value
+            guard self.session === session else { return }
             let runner = AgentRunner()
             self.runner = runner
-            runner.start(goal: launch.prompt, tools: Array(mode.tools), modePrompt: mode.prompt(auto: auto),
+            runner.start(goal: Self.opening(launch.prompt, window: context), tools: Array(mode.tools), modePrompt: mode.prompt(auto: auto),
                          resume: launch.session) { [weak self] event in
                 guard let self, self.session === session else { return }
                 switch event {
@@ -314,8 +326,9 @@ final class AgentController {
 
     // MARK: Taking over
 
-    /// A real click or scroll over the task's app's windows, or a key typed while that app is in
-    /// front (not into the pill), pauses the task. Input into any other app doesn't.
+    /// A real click or scroll over the task's window, or a key typed while that window is the key
+    /// window of the app in front (not into the pill), pauses the task. Input into the app's other
+    /// windows, or any other app, doesn't.
     private func realInput(_ event: RealInputMonitor.Input) {
         guard isRunning, pendingApproval == nil, pendingQuestion == nil else { return }
         if event.kind == .key && pillHasKeys() { return }
