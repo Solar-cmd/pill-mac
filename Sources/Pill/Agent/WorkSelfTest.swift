@@ -245,6 +245,13 @@ extension AppDelegate {
         freshWatchdog()
         asked = []
 
+        // 6d. More mouse actions, all in the test window: right-click (context menu), drag a
+        //     slider, ⌘-click, hover and press-and-hold. Each pointer one asks and puts the pointer back.
+        await runMouseScenarios(client: client, router: router, window: window, asked: { asked }, clearAsked: { asked = [] })
+        _ = previous?.activate()
+        freshWatchdog()
+        asked = []
+
         // 7. Stop: a pending approval is answered "stopped" at once; nothing runs afterwards.
         silent = true
         router.approvalTimeout = 10
@@ -265,6 +272,111 @@ extension AppDelegate {
         let mode = (try? FileManager.default.attributesOfItem(atPath: log.url.path)[.posixPermissions] as? Int) ?? 0
         let deciders = lines.compactMap { $0["approver"] as? String }.filter { $0 != "-" }
         print("SELFTEST work audit lines=\(lines.count) calls=\(calls) mode=\(String(mode, radix: 8)) has-typed-text=\(raw.contains("Lovelace") || raw.contains("hunter2")) approvers=\(Set(deciders).sorted())")
+    }
+
+    /// The mouse actions beyond a click (`--work-script` 6d). Approvals are allowed.
+    @MainActor
+    private func runMouseScenarios(client: MCPTestClient, router: ToolRouter, window: AgentTestWindow,
+                                   asked: () -> [String], clearAsked: () -> Void) async {
+        func ids() async -> [String: String] {
+            let seen = await client.tool("observe", [:])
+            var out: [String: String] = [:]
+            for e in seen.json?["elements"] as? [[String: Any]] ?? [] {
+                let key = (e["title"] as? String) ?? (e["description"] as? String) ?? (e["role"] as? String) ?? ""
+                if out[key] == nil, let id = e["id"] as? String { out[key] = id }
+            }
+            return out
+        }
+        func short(_ r: MCPTestClient.ToolReply) -> String { r.isError ? "[\(r.text.prefix(90))]" : "ok" }
+        let label = { self.agent.cursor.lastLabel ?? "-" }
+        // Each pointer step gives the front back to your app, which may then cover the test window.
+        func raise() async {
+            router.resetWatchdog()             // one failed step mustn't block the next
+            window.orderFrontRegardless()
+            try? await Task.sleep(for: .milliseconds(150))
+        }
+        router.resetWatchdog()
+        clearAsked()
+        var el = await ids()
+        let options = el["Options"] ?? "-", probe = el["Probe pad"] ?? "-", level = el["Level"] ?? "-"
+        print("SELFTEST work mouse ids options=\(options) probe=\(probe) level=\(level)")
+
+        // Checks before anything runs: a right double click and a held right-click are refused.
+        let badRight = await client.tool("click", ["element_id": probe, "button": "right", "count": 2])
+        let badHold = await client.tool("click", ["element_id": probe, "button": "right", "hold_ms": 300])
+        let badDrag = await client.tool("drag", ["from_element_id": level, "from_x": 1, "from_y": 2, "to_element_id": probe])
+        print("SELFTEST work mouse-args right-double=\(short(badRight)) right-hold=\(short(badHold)) drag-both=\(short(badDrag)) asked=\(asked())")
+        router.resetWatchdog()
+
+        // Right-click: through Accessibility when the button offers it, else the pointer; the
+        // menu's items come back with IDs, and clicking one fires it.
+        await raise()
+        let opens0 = window.menuOpens, actions0 = window.menuActions
+        let rc = await client.tool("click", ["element_id": options, "button": "right"])
+        let rcLabel = label()
+        let items = rc.json?["menu"] as? [[String: Any]] ?? []
+        var fired = "-"
+        if let mark = items.first(where: { $0["title"] as? String == "Mark as read" })?["id"] as? String {
+            let picked = await client.tool("click", ["element_id": mark])
+            try? await Task.sleep(for: .milliseconds(200))
+            fired = picked.isError ? "[\(picked.text.prefix(60))]" : "\(window.menuActions - actions0)"
+        }
+        window.closeMenus()
+        print("SELFTEST work right-click result=\(short(rc)) method=\(rc.json?["method"] ?? "-") opened=\(window.menuOpens - opens0) items=\(items.compactMap { $0["title"] as? String }) item-fired=\(fired) label=[\(rcLabel)] asked=\(asked())")
+        clearAsked()
+        try? await Task.sleep(for: .milliseconds(300))
+
+        // Right-click on an element that shows its menu through Accessibility: in the background,
+        // no pointer and no extra approval (the app is already approved for this task).
+        el = await ids()
+        let padOpens0 = window.menuOpens, padActions0 = window.menuActions
+        let axRight = await client.tool("click", ["element_id": el["Probe pad"] ?? probe, "button": "right"])
+        let padItems = axRight.json?["menu"] as? [[String: Any]] ?? []
+        var padFired = "-"
+        if let clear = padItems.first?["id"] as? String {
+            let picked = await client.tool("click", ["element_id": clear])
+            try? await Task.sleep(for: .milliseconds(200))
+            padFired = picked.isError ? "[\(picked.text.prefix(60))]" : "\(window.menuActions - padActions0)"
+        }
+        window.closeMenus()
+        print("SELFTEST work right-click-ax result=\(short(axRight)) method=\(axRight.json?["method"] ?? "-") opened=\(window.menuOpens - padOpens0) items=\(padItems.compactMap { $0["title"] as? String }) item-fired=\(padFired) asked=\(asked())")
+        clearAsked()
+        try? await Task.sleep(for: .milliseconds(300))
+
+        await raise()
+        // Drag: press on the slider, move to its right end, let go.
+        el = await ids()
+        let levelFrame = await Self.frameOf(el["Level"] ?? level, client: client)
+        window.slider.doubleValue = 0
+        let dragged = await client.tool("drag", ["from_element_id": el["Level"] ?? level,
+                                                 "to_x": Int(levelFrame.maxX) - 3, "to_y": Int(levelFrame.midY)])
+        let dragChanged = (dragged.json?["changed"] as? [String: Any])?["any"] as? Bool
+        print("SELFTEST work drag result=\(short(dragged)) value=\(Int(window.slider.doubleValue)) changed=\(dragChanged.map(String.init) ?? "-") label=[\(label())] restored=\(dragged.json?["pointer_restored"] ?? "-") asked=\(asked())")
+        clearAsked()
+
+        await raise()
+        // ⌘-click: the pad records the flags the click carried.
+        el = await ids()
+        let pad = el["Probe pad"] ?? probe
+        let clicks0 = window.probe.clicks
+        let cmd = await client.tool("click", ["element_id": pad, "modifiers": ["cmd"]])
+        print("SELFTEST work cmd-click result=\(short(cmd)) clicks+\(window.probe.clicks - clicks0) flags=[\(window.probe.flagNames)] label=[\(label())] asked=\(asked())")
+        clearAsked()
+
+        await raise()
+        // Hover: the pad's tracking area sees the pointer arrive; its tip shows while it rests there.
+        let hovers0 = window.probe.hovers
+        let hovered = await client.tool("hover", ["element_id": pad, "ms": 500])
+        let appeared = ((hovered.json?["changed"] as? [String: Any])?["appeared"] as? [String]) ?? []
+        try? await Task.sleep(for: .milliseconds(150))
+        print("SELFTEST work hover result=\(short(hovered)) hovers+\(window.probe.hovers - hovers0) tip-appeared=\(appeared.contains { $0.contains("Hover tip shown") }) appeared=\(appeared) restored=\(hovered.json?["pointer_restored"] ?? "-") asked=\(asked())")
+        clearAsked()
+
+        await raise()
+        // Press and hold: the pad measures how long the button was down.
+        let held = await client.tool("click", ["element_id": pad, "hold_ms": 700])
+        print("SELFTEST work hold result=\(short(held)) held-at-least-700=\(window.probe.lastHeldMs >= 700) measured=\(window.probe.lastHeldMs) reported=\(held.json?["held_ms"] ?? "-") label=[\(label())] asked=\(asked())")
+        clearAsked()
     }
 
     @MainActor
