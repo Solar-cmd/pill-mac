@@ -132,6 +132,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self.state.startAgent(.work, goal: goal)
                     self.agent.target = normal
                     self.agent.nonstopNext = false
+                    // Run all: the next task's Claude starts while this one works.
+                    if nonstop, self.state.isLoading { self.agent.prewarm(nonstop: true) }
                     return self.state.isLoading
                 } onRunSide: { [weak self] goal, windowTitle, label, done in
                     guard let self else { return false }
@@ -143,6 +145,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         // Esc on a running task and /stop: side tasks stop too (a fresh pill never stops them).
+        state.onWarmUp = { [weak self] in MainActor.assumeIsolated { self?.agent.prewarm() } }
         state.onStopAll = { [weak self] in
             MainActor.assumeIsolated {
                 DemoWindow.current?.parallel?.stopAll()
@@ -246,7 +249,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         keyCapture?.stop()
-        MainActor.assumeIsolated { agent?.stop() }
+        MainActor.assumeIsolated { agent?.stop(); agent?.dropWarm(); stopSideTasks() }
         state.saveLastChat()
         state.claude.discardWarm()
         state.local.shutdown()

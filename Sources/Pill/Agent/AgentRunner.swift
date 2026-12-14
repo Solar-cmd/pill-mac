@@ -32,13 +32,19 @@ final class AgentRunner {
     }
 
     private var process: Process?
+    /// Where events go; replaceable, so a runner started early (warm) can be handed to a task.
+    private final class Handler: @unchecked Sendable { var call: ((Event) -> Void)? }
+    private let handler = Handler()
+    private var input: FileHandle?
+    /// Started without a first message (`goal` nil): waiting for `send`.
+    var isWaiting: Bool { input != nil && isRunning }
 
     var isRunning: Bool { process?.isRunning == true }
 
     /// `tools` are bare names (`observe`); the CLI sees them as `mcp__pill__observe`.
     /// `toolTimeoutMs` nil keeps the CLI's own MCP tool timeout (used by the probes).
     /// `modePrompt` is appended to the system prompt (what this kind of task may do).
-    func start(goal: String, tools: [String], modePrompt: String? = nil, model: String = "sonnet",
+    func start(goal: String?, tools: [String], modePrompt: String? = nil, model: String = "sonnet",
                resume sessionID: String? = nil, toolTimeoutMs: Int? = 60_000, mcpConfig: URL = AgentSession.configURL,
                onEvent: @escaping (Event) -> Void) {
         guard let path = ClaudeRunner.findClaude() else {
@@ -75,7 +81,9 @@ final class AgentRunner {
         p.standardOutput = stdout
         p.standardError = stderr
 
-        let deliver = { (e: Event) in DispatchQueue.main.async { onEvent(e) } }
+        handler.call = onEvent
+        let handler = self.handler
+        let deliver = { (e: Event) in DispatchQueue.main.async { handler.call?(e) } }
         var buffer = Data()
         var sawResult = false
         stdout.fileHandleForReading.readabilityHandler = { h in
@@ -100,7 +108,7 @@ final class AgentRunner {
         }
         p.terminationHandler = { _ in
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                if !sawResult { onEvent(.failed(errText.tail.isEmpty ? "Claude stopped without finishing." : errText.tail)) }
+                if !sawResult { handler.call?(.failed(errText.tail.isEmpty ? "Claude stopped without finishing." : errText.tail)) }
             }
         }
         do { try p.run() } catch {
@@ -108,12 +116,26 @@ final class AgentRunner {
             return
         }
         process = p
+        input = stdin.fileHandleForWriting
+        if let goal { send(goal) }
+    }
+
+    /// Gives a runner started without a message (warm) its task: events now go to `onEvent`.
+    func adopt(_ goal: String, onEvent: @escaping (Event) -> Void) {
+        handler.call = onEvent
+        send(goal)
+    }
+
+    /// The task's one message; the CLI then runs it to the end.
+    private func send(_ goal: String) {
+        guard let input else { return }
+        self.input = nil
         let msg: [String: Any] = ["type": "user", "message": ["role": "user", "content": [["type": "text", "text": goal]]]]
         if var line = try? JSONSerialization.data(withJSONObject: msg) {
             line.append(0x0A)
-            try? stdin.fileHandleForWriting.write(contentsOf: line)
+            try? input.write(contentsOf: line)
         }
-        try? stdin.fileHandleForWriting.close()
+        try? input.close()
     }
 
     /// Terminates the CLI at once (SIGKILL if it hasn't exited 100 ms later).

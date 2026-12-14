@@ -108,6 +108,12 @@ final class AgentController {
     private var taskMode: AgentMode = .work
     private var taskAuto = false
     private var launchContext: String?
+    /// A Claude started ahead of the next /work task (see prewarm): its tool server and CLI are
+    /// up and waiting for the task's first message.
+    private var warm: (session: AgentSession, runner: AgentRunner?, key: String)?
+    private var warmExpiry: DispatchWorkItem?
+    /// How long a ready Claude waits for a task before it's stopped.
+    nonisolated static let warmLifetime: TimeInterval = 90
     /// Task start timing (ms since start), for the demo log: tool server up, first look done,
     /// Claude launched, its first tool call.
     private var startMarks: [(String, Int)] = []
@@ -231,7 +237,14 @@ final class AgentController {
             MainActor.assumeIsolated { self?.realInput(event) }
         }
         input.start()
-        let session = AgentSession()
+        let nonstop = nonstopNext
+        nonstopNext = false
+        let auto = mode == .work && (Settings.handsFree || nonstop)
+        currentModel = ModelRouting.model(Settings.model)
+        // A fresh /work task takes the ready Claude if it was started for the same setup.
+        let reused = mode == .work && launch.session == nil
+            ? takeWarm(Self.warmKey(auto: auto, model: currentModel)) : nil
+        let session = reused?.session ?? AgentSession()
         session.router.allowed = mode.tools
         session.router.mode = mode.policy
         session.router.target = { target }
@@ -270,13 +283,9 @@ final class AgentController {
         router = session.router
         session.router.cursor = cursor
         cursor.ownerPID = target.pid
-        let nonstop = nonstopNext
-        nonstopNext = false
         taskNonstop = nonstop
-        let auto = mode == .work && (Settings.handsFree || nonstop)
         taskMode = mode
         taskAuto = auto
-        currentModel = ModelRouting.model(Settings.model)
         session.router.autoMode = auto
         session.router.resetWatchdog(auto: auto)
         session.router.onCall = { [weak self] tool, args, result in
@@ -304,7 +313,10 @@ final class AgentController {
 
         startMarks = []
         Task { @MainActor in
-            do { try await session.start(); self.mark("tools") } catch {
+            do {
+                if reused == nil { try await session.start() }
+                self.mark(reused == nil ? "tools" : "tools (ready)")
+            } catch {
                 self.finish("Couldn't start Pill's tool server: \(error.localizedDescription)", success: false)
                 return
             }
@@ -329,18 +341,17 @@ final class AgentController {
                     + "<observe>\n" + look.replacingOccurrences(of: "</observe>", with: "") + "\n</observe>"
             }
             self.mark("look")
-            self.runClaude(opening, resume: launch.session, session: session)
+            self.runClaude(opening, resume: launch.session, session: session, warm: reused?.runner)
             self.mark("claude")
         }
         return true
     }
 
     /// Starts the claude CLI on the task's model. Events from a runner that was replaced are ignored.
-    private func runClaude(_ prompt: String, resume: String?, session: AgentSession) {
-        let runner = AgentRunner()
+    private func runClaude(_ prompt: String, resume: String?, session: AgentSession, warm: AgentRunner? = nil) {
+        let runner = warm ?? AgentRunner()
         self.runner = runner
-        runner.start(goal: prompt, tools: Array(taskMode.tools), modePrompt: taskMode.prompt(auto: taskAuto),
-                     model: currentModel, resume: resume, mcpConfig: session.configURL) { [weak self, weak runner] event in
+        let onEvent: (AgentRunner.Event) -> Void = { [weak self, weak runner] event in
             guard let self, self.session === session, let runner, self.runner === runner else { return }
             switch event {
             case .started(let id, _):
@@ -354,6 +365,70 @@ final class AgentController {
                 break
             }
         }
+        if let warm {
+            warm.adopt(prompt, onEvent: onEvent)
+        } else {
+            runner.start(goal: prompt, tools: Array(taskMode.tools), modePrompt: taskMode.prompt(auto: taskAuto),
+                         model: currentModel, resume: resume, mcpConfig: session.configURL, onEvent: onEvent)
+        }
+    }
+
+    // MARK: Ready ahead of time
+
+    nonisolated static func warmKey(auto: Bool, model: String) -> String { "work|\(auto)|\(model)" }
+
+    /// Starts a Claude for the next /work task now (tool server and CLI, no message yet), so the
+    /// task skips their start-up. Idempotent; stopped after `warmLifetime` unused. `nonstop`:
+    /// for the demo's Run all (auto mode).
+    func prewarm(nonstop: Bool = false) {
+        let auto = Settings.handsFree || nonstop
+        let key = Self.warmKey(auto: auto, model: ModelRouting.model(Settings.model))
+        if let w = warm, w.key == key, w.runner?.isRunning != false {
+            scheduleWarmExpiry()
+            return
+        }
+        dropWarm()
+        let session = AgentSession()
+        session.router.allowed = AgentMode.work.tools
+        session.router.mode = AgentMode.work.policy
+        session.router.autoMode = auto
+        session.router.cursor = cursor
+        warm = (session, nil, key)
+        scheduleWarmExpiry()
+        Task { @MainActor in
+            do { try await session.start() } catch { if self.warm?.session === session { self.warm = nil }; session.stop(); return }
+            guard self.warm?.session === session else { session.stop(); return }
+            let runner = AgentRunner()
+            runner.start(goal: nil, tools: Array(AgentMode.work.tools), modePrompt: AgentMode.work.prompt(auto: auto),
+                         model: ModelRouting.model(Settings.model), mcpConfig: session.configURL) { [weak self] event in
+                // Before a task takes it, only a failure matters: forget it.
+                if case .failed = event, let self, self.warm?.session === session { self.dropWarm() }
+            }
+            self.warm?.runner = runner
+        }
+    }
+
+    /// The ready Claude, if it matches and is up; it's then the task's.
+    private func takeWarm(_ key: String) -> (session: AgentSession, runner: AgentRunner)? {
+        guard let w = warm, w.key == key, let runner = w.runner, runner.isWaiting else { return nil }
+        warm = nil
+        warmExpiry?.cancel()
+        return (w.session, runner)
+    }
+
+    func dropWarm() {
+        warmExpiry?.cancel()
+        guard let w = warm else { return }
+        warm = nil
+        w.runner?.stop()
+        w.session.stop()
+    }
+
+    private func scheduleWarmExpiry() {
+        warmExpiry?.cancel()
+        let work = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.dropWarm() } }
+        warmExpiry = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.warmLifetime, execute: work)
     }
 
     /// The first call after Claude launched: log how the start went.

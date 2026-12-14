@@ -3,14 +3,14 @@ import Combine
 import Network
 
 final class AppState: ObservableObject {
-    @Published var input = "" { didSet { refreshHints() } }
+    @Published var input = "" { didSet { refreshHints(); warmIfWork() } }
     @Published var answer = "" { didSet { if answer != oldValue { answerChanged() } } }
     @Published var error: String? { didSet { if error != oldValue { answerChanged() } } }
     @Published var isLoading = false { didSet { refreshHints() } }
     @Published var isShown = false           // drives the open/close animation
     @Published var hintIndex = 0             // highlighted slash command
     @Published var hintStart = 0             // first row shown when the list scrolls
-    @Published var chip: String? { didSet { refreshHints() } }   // command turned into a tag in front of the message
+    @Published var chip: String? { didSet { refreshHints(); warmIfWork() } }   // command turned into a tag in front of the message
     static let visibleHints = 6
 
     // Enter on /haiku /sonnet /opus /local /claude /auto changes these for the conversation
@@ -106,6 +106,13 @@ final class AppState: ObservableObject {
     /// `refreshHints()` when the input, chip, loading state, answer, selection, model/backend or
     /// settings change, so the view and the per-frame tick just read it.
     private(set) var commandHints: [SlashCommand] = []
+
+    /// Typing a /work task: get Claude ready meanwhile, so the task starts sooner.
+    var onWarmUp: (() -> Void)?
+    func warmIfWork() {
+        guard backend != "local", chip == "work" || input.lowercased().hasPrefix("/work") else { return }
+        onWarmUp?()
+    }
 
     func refreshHints() {
         guard hintsOpen else {

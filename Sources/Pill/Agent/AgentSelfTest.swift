@@ -196,6 +196,10 @@ extension AppDelegate {
         var resumedAt: Date?
         var pausedTexts: [String] = []
         state.input = goal.hasPrefix("/") ? goal : "/work " + goal
+        // PILL_TEST_TYPING_MS: as if the goal took this long to type (the ready Claude starts meanwhile).
+        if let ms = ProcessInfo.processInfo.environment["PILL_TEST_TYPING_MS"].flatMap(Double.init) {
+            RunLoop.main.run(until: Date().addingTimeInterval(ms / 1000))
+        }
         state.submit()
         MainActor.assumeIsolated { taskID = agent.router?.taskID ?? "" }
         print("SELFTEST pilldo \(stamp()) started loading=\(state.isLoading) error=\(state.error ?? "-")")
