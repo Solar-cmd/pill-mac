@@ -2,9 +2,11 @@ import AppKit
 
 // `--agenttest <dir> --work-script`: the /work action scenarios, played over real HTTP to Pill's tool
 // server in Pill's private test window. The test answers approvals itself.
+// `--no-pointer` skips every step that moves the real pointer (pointer clicks, drag, hover, hold),
+// for runs while someone is using the Mac.
 extension AppDelegate {
     @MainActor
-    func runWorkScriptedTest(dir: String, session: AgentSession, window: AgentTestWindow) async {
+    func runWorkScriptedTest(dir: String, session: AgentSession, window: AgentTestWindow, pointer: Bool = true) async {
         let router = session.router
         let server = session.server!
         let client = MCPTestClient(url: URL(string: server.url)!, token: server.token)
@@ -116,38 +118,42 @@ extension AppDelegate {
         router.approvalTimeout = ToolRouter.defaultApprovalTimeout
 
         freshWatchdog()
-        // 6. Pointer fallback, approved: clicks Press me with the real pointer and puts it back.
-        el = await ids()
-        let pressFrame = await Self.frameOf(el["Press me"] ?? press, client: client)
         let previous = NSWorkspace.shared.frontmostApplication
-        asked = []
-        let before = window.presses
-        let pointer = await client.tool("click", ["x": Int(pressFrame.midX), "y": Int(pressFrame.midY)])
-        print("SELFTEST work pointer asked=\(asked) error=\(pointer.isError) text=[\(pointer.isError ? pointer.text : "")] presses+\(window.presses - before) pointer-restored=\(pointer.json?["pointer_restored"] ?? "-")")
-        let frontAfterPointer = NSWorkspace.shared.frontmostApplication
-        _ = previous?.activate()               // give the user's app its focus back
+        if pointer {
+            // 6. Pointer fallback, approved: clicks Press me with the real pointer and puts it back.
+            el = await ids()
+            let pressFrame = await Self.frameOf(el["Press me"] ?? press, client: client)
+            asked = []
+            let before = window.presses
+            let pointer = await client.tool("click", ["x": Int(pressFrame.midX), "y": Int(pressFrame.midY)])
+            print("SELFTEST work pointer asked=\(asked) error=\(pointer.isError) text=[\(pointer.isError ? pointer.text : "")] presses+\(window.presses - before) pointer-restored=\(pointer.json?["pointer_restored"] ?? "-")")
+            let frontAfterPointer = NSWorkspace.shared.frontmostApplication
+            _ = previous?.activate()               // give the user's app its focus back
 
-        // 6a. Borrowing the screen: a pointer click waits until the user has been idle (shortened
-        // here), showing that in the pill; if they never are, it gives up and says why.
-        var waits: [Bool] = []
-        router.onScreenWait = { waits.append($0) }
-        let busySince = Date()
-        router.lastRealInput = { busySince }
-        router.screenIdleNeeded = 0.8
-        let beforeWait = window.presses
-        let w0 = Date()
-        let waitedClick = await client.tool("click", ["x": Int(pressFrame.midX), "y": Int(pressFrame.midY)])
-        let waitedFor = Date().timeIntervalSince(w0)
-        let frontAfterWait = NSWorkspace.shared.frontmostApplication
-        router.lastRealInput = { Date() }      // busy all the time
-        router.screenWaitLimit = 0.6
-        let busy = await client.tool("click", ["x": Int(pressFrame.midX), "y": Int(pressFrame.midY)])
-        router.lastRealInput = { nil }
-        router.screenIdleNeeded = ScreenWait.idleNeeded
-        router.screenWaitLimit = ScreenWait.limit
-        try? await Task.sleep(for: .milliseconds(100))
-        print(String(format: "SELFTEST work borrow waited=%.1fs", waitedFor) + " error=\(waitedClick.isError) presses+\(window.presses - beforeWait) shown=\(waits) front-given-back=\(frontAfterPointer?.processIdentifier == previous?.processIdentifier && frontAfterWait?.processIdentifier == previous?.processIdentifier) busy=[\(busy.text.prefix(120))]")
-        _ = previous?.activate()
+            // 6a. Borrowing the screen: a pointer click waits until the user has been idle (shortened
+            // here), showing that in the pill; if they never are, it gives up and says why.
+            var waits: [Bool] = []
+            router.onScreenWait = { waits.append($0) }
+            let busySince = Date()
+            router.lastRealInput = { busySince }
+            router.screenIdleNeeded = 0.8
+            let beforeWait = window.presses
+            let w0 = Date()
+            let waitedClick = await client.tool("click", ["x": Int(pressFrame.midX), "y": Int(pressFrame.midY)])
+            let waitedFor = Date().timeIntervalSince(w0)
+            let frontAfterWait = NSWorkspace.shared.frontmostApplication
+            router.lastRealInput = { Date() }      // busy all the time
+            router.screenWaitLimit = 0.6
+            let busy = await client.tool("click", ["x": Int(pressFrame.midX), "y": Int(pressFrame.midY)])
+            router.lastRealInput = { nil }
+            router.screenIdleNeeded = ScreenWait.idleNeeded
+            router.screenWaitLimit = ScreenWait.limit
+            try? await Task.sleep(for: .milliseconds(100))
+            print(String(format: "SELFTEST work borrow waited=%.1fs", waitedFor) + " error=\(waitedClick.isError) presses+\(window.presses - beforeWait) shown=\(waits) front-given-back=\(frontAfterPointer?.processIdentifier == previous?.processIdentifier && frontAfterWait?.processIdentifier == previous?.processIdentifier) busy=[\(busy.text.prefix(120))]")
+            _ = previous?.activate()
+        } else {
+            print("SELFTEST work pointer skipped (--no-pointer)")
+        }
 
         freshWatchdog()
         // 6b. You took over: actions wait while paused, run once you let go, and give up if you don't.
@@ -168,8 +174,9 @@ extension AppDelegate {
         router.waitWhilePaused = { true }
         print("SELFTEST work pause ran-while-paused=\(whilePaused) ran-after=\(window.presses - held0) held-error=\(held.isError) gave-up=[\(gaveUp.text.prefix(60))]")
 
-        // 6b'. Only input into the task's app pauses: a real (untagged, zero-length) scroll over the
-        // test window does; one beside it, over whatever else is there, doesn't.
+        // 6b'. Only input into the task's app pauses: a real scroll over the test window does; one
+        // beside it, over whatever else is there, doesn't. Fed through the monitor's input path
+        // (`inject`) rather than posted, so the user's pointer never moves.
         let testTarget = AgentTarget(pid: getpid(), windowTitle: AgentTestWindow.title)
         let monitor = RealInputMonitor()
         // Keyed by where they happened: your own input during the test may arrive too.
@@ -189,17 +196,10 @@ extension AppDelegate {
         let beside = CGPoint(x: topLeft.x + window.frame.width + 150, y: inside.y)
         let pointer0 = CGEvent(source: nil)?.location ?? .zero
         for spot in [inside, beside] {
-            if let e = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: 0, wheel2: 0, wheel3: 0) {
-                e.location = spot
-                e.post(tap: .cgSessionEventTap)
-            }
-            try? await Task.sleep(for: .milliseconds(200))
+            monitor.inject(.init(kind: .scroll, location: spot))
+            try? await Task.sleep(for: .milliseconds(50))
         }
         monitor.stop()
-        // A posted scroll carries its location by moving the pointer there: put it back.
-        CGWarpMouseCursorPosition(pointer0)
-        CGAssociateMouseAndMouseCursorPosition(1)
-        try? await Task.sleep(for: .milliseconds(50))
         let pointer1 = CGEvent(source: nil)?.location ?? .zero
         let keyHere = RealInputMonitor.pausesTask(.key, frontmost: getpid(), windowOwner: nil, target: getpid())
         print("SELFTEST work takeover-where tap=\(tapped) over-task-window=\(decided(inside)) beside-it=\(decided(beside)) pointer-moved=\(hypot(pointer1.x - pointer0.x, pointer1.y - pointer0.y) > 1) key-into-task-app=\(keyHere)")
@@ -247,8 +247,12 @@ extension AppDelegate {
 
         // 6d. More mouse actions, all in the test window: right-click (context menu), drag a
         //     slider, ⌘-click, hover and press-and-hold. Each pointer one asks and puts the pointer back.
-        await runMouseScenarios(client: client, router: router, window: window, asked: { asked }, clearAsked: { asked = [] })
-        _ = previous?.activate()
+        if pointer {
+            await runMouseScenarios(client: client, router: router, window: window, asked: { asked }, clearAsked: { asked = [] })
+            _ = previous?.activate()
+        } else {
+            print("SELFTEST work mouse skipped (--no-pointer)")
+        }
         freshWatchdog()
         asked = []
 

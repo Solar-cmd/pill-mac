@@ -45,7 +45,8 @@ extension AppDelegate {
                 exit(1)
             }
             if args.contains("--work-script") {
-                await self.runWorkScriptedTest(dir: args.first ?? NSTemporaryDirectory(), session: session, window: window)
+                await self.runWorkScriptedTest(dir: args.first ?? NSTemporaryDirectory(), session: session, window: window,
+                                               pointer: !args.contains("--no-pointer"))
                 session.stop()
                 exit(0)
             }

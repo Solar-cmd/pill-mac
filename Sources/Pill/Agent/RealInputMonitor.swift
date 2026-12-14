@@ -131,6 +131,13 @@ final class RealInputMonitor: @unchecked Sendable {
         source = nil
     }
 
+    /// One real input, as the tap reports it. The self-tests call it directly with made-up input,
+    /// so they check what pauses without posting real events (which would move the user's pointer).
+    func inject(_ input: Input) {
+        lastRealInput = Date()
+        onRealInput?(input)
+    }
+
     private func handle(_ type: CGEventType, _ event: CGEvent) {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
@@ -141,9 +148,8 @@ final class RealInputMonitor: @unchecked Sendable {
         case .own: ownEventsSeen += 1
         case .panic: onPanic?()
         case .real:
-            lastRealInput = Date()
             let kind: Input.Kind = type == .keyDown ? .key : type == .scrollWheel ? .scroll : .click
-            onRealInput?(Input(kind: kind, location: event.location))
+            inject(Input(kind: kind, location: event.location))
         case .other: break
         }
     }
