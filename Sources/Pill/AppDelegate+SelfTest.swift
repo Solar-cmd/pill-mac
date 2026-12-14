@@ -77,6 +77,8 @@ extension AppDelegate {
             return
         }
         if args.contains("--commands") {
+            // These commands change real settings; put them back exactly as they were (absent stays absent).
+            let savedSettings = SavedSettings(["model", "backend", "hideFromCapture", "handsFree"])
             after(0.4) {
                 self.state.inputEdited("/")
                 self.after(0.5) {
@@ -120,9 +122,7 @@ extension AppDelegate {
                             print("SELFTEST defaultable=\(self.state.defaultableCommand ?? "-")")
                             _ = self.state.saveAsDefault()
                             print("SELFTEST shift-enter saved=\(Settings.model) msg=\(self.state.answer) input='\(self.state.input)'")
-                            // /hands-free on|off keeps its argument through Enter. Restores the saved value.
-                            let hadHandsFree = UserDefaults.standard.object(forKey: "handsFree") != nil
-                            let savedHandsFree = Settings.handsFree
+                            // /hands-free on|off keeps its argument through Enter.
                             Settings.handsFree = false
                             self.state.reset()
                             self.state.input = "/hands-free off"
@@ -137,8 +137,11 @@ extension AppDelegate {
                             self.state.submitOrComplete()
                             let unknownKept = Settings.handsFree
                             print("SELFTEST handsfree off-while-off=\(offWhileOff) on=\(on) unknown-arg-kept=\(unknownKept) msg=\(self.state.answer)")
-                            if hadHandsFree { Settings.handsFree = savedHandsFree }
-                            else { UserDefaults.standard.removeObject(forKey: "handsFree") }
+                            savedSettings.restore()
+                            print("SELFTEST settings-restored=\(savedSettings.isRestored)")
+                            // No `claude` left running: the one-off question and any warm process.
+                            self.state.claude.cancel()
+                            self.state.claude.discardWarm()
                             exit(0)
                         }
                     }
@@ -432,5 +435,36 @@ final class StreamProbe: NSObject, SCStreamOutput {
               let img = ci.createCGImage(CIImage(cvPixelBuffer: px), from: CGRect(x: 0, y: 0, width: CVPixelBufferGetWidth(px), height: CVPixelBufferGetHeight(px)))
         else { return }
         lock.lock(); frame = img; lock.unlock()
+    }
+}
+
+/// Saved values of a few settings keys, as stored (not launch arguments), to put back after a self-test.
+struct SavedSettings {
+    let values: [String: Any?]
+    private static var stored: [String: Any] {
+        UserDefaults.standard.persistentDomain(forName: Bundle.main.bundleIdentifier ?? "") ?? [:]
+    }
+
+    init(_ keys: [String]) {
+        let stored = Self.stored
+        values = Dictionary(uniqueKeysWithValues: keys.map { ($0, stored[$0]) })
+    }
+
+    func restore() {
+        for (key, value) in values {
+            if let value { UserDefaults.standard.set(value, forKey: key) }
+            else { UserDefaults.standard.removeObject(forKey: key) }
+        }
+    }
+
+    var isRestored: Bool {
+        let stored = Self.stored
+        return values.allSatisfy { key, value in
+            switch (value, stored[key]) {
+            case (nil, nil): true
+            case let (a?, b?): (a as? NSObject)?.isEqual(b) == true
+            default: false
+            }
+        }
     }
 }
