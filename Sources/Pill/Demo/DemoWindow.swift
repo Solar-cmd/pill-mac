@@ -32,7 +32,7 @@ final class DemoWindow: NSWindow {
     private let scoreLabel = NSTextField(labelWithString: "")
     private let body = NSView()
     /// Stopwatch: this task's time while Claude works, and the whole Run all's.
-    private let stopwatch = NSTextField(labelWithString: "This task ⏱ 0:00.0")
+    private let stopwatch = NSTextField(labelWithString: "0:00.0")
     private let totalWatch = NSTextField(labelWithString: "")
     private var ticker: Timer?
     private var runAllStarted: Date?
@@ -40,12 +40,12 @@ final class DemoWindow: NSWindow {
     private var topControls: [NSControl] = []
 
     init() {
-        super.init(contentRect: NSRect(x: 0, y: 0, width: 760, height: 560),
+        super.init(contentRect: NSRect(x: 0, y: 0, width: 1080, height: 600),
                    styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
         title = Self.title
         isReleasedWhenClosed = false
         acceptsMouseMovedEvents = true   // so the pill can follow the pointer over this window
-        minSize = NSSize(width: 640, height: 480)
+        minSize = NSSize(width: 960, height: 520)
 
         picker.target = self
         picker.action = #selector(picked)
@@ -56,12 +56,14 @@ final class DemoWindow: NSWindow {
         let check = NSButton(title: "Check", target: self, action: #selector(checkNow))
         let reset = NSButton(title: "Reset", target: self, action: #selector(resetTask))
         topControls = [picker, prev, next, run, runAll, check, reset]
-        stopwatch.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
-        totalWatch.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
-        let side = NSStackView(views: [stopwatch, totalWatch])
+        stopwatch.font = .monospacedDigitSystemFont(ofSize: 40, weight: .regular)
+        totalWatch.font = .monospacedDigitSystemFont(ofSize: 20, weight: .regular)
+        let watchTitle = NSTextField(labelWithString: "Stopwatch")
+        let side = NSStackView(views: [watchTitle, stopwatch, totalWatch])
         side.orientation = .vertical
-        side.alignment = .trailing
-        let top = NSStackView(views: [picker, prev, next, run, runAll, check, reset, scoreLabel, side])
+        side.alignment = .leading
+        side.translatesAutoresizingMaskIntoConstraints = false
+        let top = NSStackView(views: [picker, prev, next, run, runAll, check, reset, scoreLabel])
         taskLabel.isSelectable = true
         taskLabel.preferredMaxLayoutWidth = 720
         body.translatesAutoresizingMaskIntoConstraints = false
@@ -70,7 +72,14 @@ final class DemoWindow: NSWindow {
         stack.alignment = .leading
         stack.edgeInsets = NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
         contentView = stack
-        body.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -24).isActive = true
+        // The stopwatch sits in the blank space right of the task's screen.
+        stack.addSubview(side)
+        NSLayoutConstraint.activate([
+            body.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -24 - 300),
+            side.topAnchor.constraint(equalTo: body.topAnchor, constant: 4),
+            side.leadingAnchor.constraint(equalTo: body.trailingAnchor, constant: 16),
+            side.widthAnchor.constraint(equalToConstant: 280),
+        ])
         show(0)
         center()
     }
@@ -96,6 +105,7 @@ final class DemoWindow: NSWindow {
             v.leadingAnchor.constraint(equalTo: body.leadingAnchor), v.topAnchor.constraint(equalTo: body.topAnchor),
             v.trailingAnchor.constraint(lessThanOrEqualTo: body.trailingAnchor), v.bottomAnchor.constraint(lessThanOrEqualTo: body.bottomAnchor),
         ])
+        if runningIndex == nil { stopwatch.stringValue = Self.clock(Double(results[index]?.seconds ?? 0)) }
         let passed = results.values.filter(\.pass).count
         scoreLabel.stringValue = "Score: \(passed)/\(screens.count)"
     }
@@ -151,11 +161,11 @@ final class DemoWindow: NSWindow {
         topControls.forEach { $0.isEnabled = true }
         let took = Date().timeIntervalSince(runStarted)
         stopTicking()
-        stopwatch.stringValue = "This task ⏱ " + Self.clock(took)
+        stopwatch.stringValue = Self.clock(took)
         let (pass, why) = screens[i].check()
         results[i] = (pass, Int(Date().timeIntervalSince(runStarted)))
         show(i)
-        resultLabel.stringValue = (pass ? "Passed" : "Not passed: \(why)") + " · \(results[i]!.seconds) s"
+        resultLabel.stringValue = (pass ? "Passed" : "Not passed: \(why)") + " · " + Self.clock(Double(results[i]!.seconds))
         guard runningAll, !stopped else { runningAll = false; runAllStarted = nil; return }
         if i + 1 < screens.count {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.start(i + 1) }
@@ -184,8 +194,8 @@ final class DemoWindow: NSWindow {
     }
 
     private func tick() {
-        stopwatch.stringValue = "This task ⏱ " + Self.clock(Date().timeIntervalSince(runStarted))
-        totalWatch.stringValue = runAllStarted.map { "All tasks ⏱ " + Self.clock(Date().timeIntervalSince($0)) } ?? ""
+        stopwatch.stringValue = Self.clock(Date().timeIntervalSince(runStarted))
+        totalWatch.stringValue = runAllStarted.map { "All tasks " + Self.clock(Date().timeIntervalSince($0)) } ?? ""
     }
 
     /// 0:07.3 / 2:14.0
@@ -225,6 +235,12 @@ extension DemoWindow {
                     let labels = snap.elements.map { e in "\(e.info.role) \(e.info.title ?? e.info.detail ?? e.info.value ?? "")" }
                     lines.append("screen \(i + 1) \(w.screen(i).name): elements=\(snap.elements.count) truncated=\(snap.truncated)")
                     lines += labels.map { "  " + $0.prefix(90) }
+                    let watch = snap.elements.first { $0.info.role == "AXStaticText" && ($0.info.value ?? $0.info.title ?? "").hasPrefix("0:00") }
+                    let toolbarBottom = snap.elements.filter { $0.info.role == "AXButton" && $0.info.title == "Reset" }.map(\.info.frame.maxY).first ?? 0
+                    let side = snap.elements.filter { $0.info.frame.minX >= (watch?.info.frame.minX ?? .infinity) - 1 && $0.info.frame.minY > toolbarBottom }
+                    let sideBox = side.map(\.info.frame).reduce(CGRect.null) { $0.union($1) }
+                    let hits = snap.elements.filter { e in !side.contains { $0.info.frame == e.info.frame } && e.info.frame.minY > toolbarBottom + 40 && e.info.frame.intersects(sideBox) }
+                    lines.append("  LAYOUT stopwatch-area=\(sideBox) overlapping=\(hits.map { $0.info.role + " " + ($0.info.title ?? $0.info.detail ?? "") })")
                 } else { lines.append("screen \(i + 1): snapshot failed") }
                 step(i + 1)
             }

@@ -81,7 +81,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         state.onStopAgent = { [weak self] in
             MainActor.assumeIsolated {
-                DemoWindow.current?.workFinished(stopped: true)
+                // Only a task that's running was stopped: a fresh pill clears through here too.
+                if self?.agent.isRunning == true { DemoWindow.current?.workFinished(stopped: true) }
                 self?.agent.stop()
             }
         }
