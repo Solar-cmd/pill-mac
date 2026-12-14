@@ -1,0 +1,62 @@
+import Foundation
+
+/// The `steps` tool: several actions in one model turn. Each step goes through `call` like a
+/// tool of its own (validation, policy and approvals, watchdog, audit), so batching saves model
+/// turns without skipping a check. It stops where the screen did something the model should see.
+extension ToolRouter {
+    func steps(_ list: [[String: Any]]) async -> ToolResult {
+        var done: [[String: Any]] = []
+        var stopped: String?
+        for (i, raw) in list.enumerated() {
+            if let why = await runStep(i, raw, into: &done) { stopped = why; break }
+        }
+        // Nothing ran at all because the first step was malformed: an error, like a bad call.
+        if done.isEmpty, let stopped { return .error(ToolError(stopped)) }
+        let ok = done.filter { $0["error"] == nil }.count
+        var out: [String: Any] = ["ran": ok, "of": list.count, "results": done]
+        if let stopped {
+            out["stopped"] = stopped
+            out["note"] = done.count < list.count ? "the remaining steps didn't run; observe before going on" : "observe before going on"
+        }
+        return .json(out)
+    }
+
+    /// Runs one step and adds its result; returns why the batch stops here, or nil to go on.
+    private func runStep(_ i: Int, _ raw: [String: Any], into done: inout [[String: Any]]) async -> String? {
+        if isCancelled { return "the task was stopped" }
+        let name = raw["tool"] as? String ?? ""
+        guard Self.stepTools.contains(name), allowed.contains(name),
+              let spec = Self.allSpecs.first(where: { $0.name == name }) else { return "step \(i + 1): \(name) can't be a step" }
+        var args = raw
+        args["tool"] = nil
+        let valid: [String: Any]
+        switch spec.validate(args) {
+        case .failure(let e): return "step \(i + 1) (\(name)): \(e.message)"
+        case .success(let a): valid = a
+        }
+        let r = await call(spec, arguments: valid)
+        var entry: [String: Any] = ["step": i + 1, "tool": name]
+        if r.isError {
+            entry["error"] = r.text
+            done.append(entry)
+            return "step \(i + 1) failed"
+        }
+        if let changed = r.object?["changed"] { entry["changed"] = changed }
+        for k in ["chose", "value", "typed", "menu_items", "note"] { if let v = r.object?[k] { entry[k] = v } }
+        done.append(entry)
+        return Self.stopAfter(r.object).map { "step \(i + 1) \($0)" }
+    }
+
+    /// Why a batch should stop after a step that worked: it opened a menu, a window or a dialog.
+    static func stopAfter(_ result: [String: Any]?) -> String? {
+        guard let result else { return nil }
+        if result["menu_items"] != nil { return "opened a menu" }
+        if (result["note"] as? String)?.contains("not exactly what you typed") == true { return "typed text didn't come out as given" }
+        if let note = result["note"] as? String, note.contains("window") { return "changed windows" }
+        let appeared = ((result["changed"] as? [String: Any])?["appeared"] as? [String]) ?? []
+        if appeared.contains(where: { $0.hasPrefix("Sheet") || $0.hasPrefix("Window") || $0.hasPrefix("Dialog") || $0.hasPrefix("Menu") }) {
+            return "opened something new"
+        }
+        return nil
+    }
+}

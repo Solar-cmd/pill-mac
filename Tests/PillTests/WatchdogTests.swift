@@ -199,3 +199,20 @@ private func backspaces(_ steps: [TypingStep]) -> Int {
     #expect(backspaces(fast) == 0)
     #expect(backspaces(noTypos) == 0)
 }
+
+@Test func typingMismatchIsReported() {
+    #expect(ToolRouter.mismatch("Jordan Lee", before: "", after: "rJordan Lee") != nil)
+    #expect(ToolRouter.mismatch("Jordan Lee", before: "", after: "Jordan Lee") == nil)
+    #expect(ToolRouter.mismatch("Lee", before: "Jordan ", after: "Jordan Lee") == nil)        // field wasn't empty: unknown
+    #expect(ToolRouter.mismatch("a\nb", before: "", after: "a b") == nil)                    // editors may change new lines
+}
+
+@Test func stepsStopWhereTheScreenNeedsALook() {
+    #expect(ToolRouter.stopAfter(["menu_items": []]) == "opened a menu")
+    #expect(ToolRouter.stopAfter(["changed": ["appeared": ["Sheet:Save"]]]) != nil)
+    #expect(ToolRouter.stopAfter(["changed": ["appeared": ["PopUpButton:Country=Canada"]]]) == nil)
+    #expect(ToolRouter.stopAfter(["note": "the field now reads “x”, not exactly what you typed; …"]) != nil)
+    let spec = ToolRouter.allSpecs.first { $0.name == "steps" }!
+    guard case .failure = spec.validate(["steps": [["tool": "app", "action": "quit"]]]) else { Issue.record("app must not be a step"); return }
+    guard case .success = spec.validate(["steps": [["tool": "click", "element_id": "e3"]]]) else { Issue.record("click is a step"); return }
+}

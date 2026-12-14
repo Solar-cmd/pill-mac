@@ -7,7 +7,10 @@ struct ToolSpec {
     /// arguments are refused before a tool runs.
     struct Param {
         /// `list`: an array of distinct values from a fixed set, e.g. modifier keys.
-        enum Kind { case string(maxLength: Int), integer(min: Int, max: Int), boolean, choice([String]), list([String]) }
+        /// `actions`: a list of tool calls (`{"tool": name, ...its arguments}`) from a fixed set
+        /// of tools; each is checked against its own spec when it runs.
+        enum Kind { case string(maxLength: Int), integer(min: Int, max: Int), boolean, choice([String]), list([String]),
+                    actions(tools: [String], max: Int) }
         let name: String
         let kind: Kind
         let required: Bool
@@ -33,6 +36,13 @@ struct ToolSpec {
             case .list(let values):
                 s["type"] = "array"; s["items"] = ["type": "string", "enum": values]; s["uniqueItems"] = true
                 s["maxItems"] = values.count
+            case .actions(let tools, let max):
+                s["type"] = "array"
+                s["minItems"] = 1
+                s["maxItems"] = max
+                s["items"] = ["type": "object", "required": ["tool"],
+                              "properties": ["tool": ["type": "string", "enum": tools]],
+                              "additionalProperties": true] as [String: Any]
             }
             props[p.name] = s
         }
@@ -90,6 +100,17 @@ struct ToolSpec {
                 }
                 guard Set(items).count == items.count else { return .failure(ToolError("'\(p.name)' lists something twice")) }
                 out[p.name] = items
+            case .actions(let tools, let max):
+                guard let a = v as? [Any], let steps = a as? [[String: Any]], steps.count == a.count, !steps.isEmpty else {
+                    return .failure(ToolError("'\(p.name)' must be a list of objects like {\"tool\": \"click\", \"element_id\": \"e3\"}"))
+                }
+                guard steps.count <= max else { return .failure(ToolError("'\(p.name)' has more than \(max) steps")) }
+                for (i, step) in steps.enumerated() {
+                    guard let t = step["tool"] as? String, tools.contains(t) else {
+                        return .failure(ToolError("step \(i + 1) needs \"tool\", one of: \(tools.joined(separator: ", "))"))
+                    }
+                }
+                out[p.name] = steps
             }
         }
         return .success(out)

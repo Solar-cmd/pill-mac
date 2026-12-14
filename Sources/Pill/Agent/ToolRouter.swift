@@ -13,7 +13,9 @@ final class ToolRouter: ToolProvider, @unchecked Sendable {
     /// Phase 0's bridge test: observe, one verified click, finish.
     static let clickTestTools: Set<String> = ["observe", "click", "finish"]
     /// `/work`: pointing plus actions, every one of them through `Policy`.
-    static let workTools: Set<String> = pointTools.union(["click", "drag", "hover", "type", "key", "scroll", "app", "menu", "tab", "ask"])
+    static let workTools: Set<String> = pointTools.union(["click", "drag", "hover", "type", "key", "scroll", "app", "menu", "tab", "steps", "ask"])
+    /// What `steps` may contain: plain actions on the task's window.
+    static let stepTools = ["click", "type", "key", "scroll"]
 
     var allowed = ToolRouter.pointTools
     /// What the policy treats this task as. Point mode can't act even if a tool slips through.
@@ -171,6 +173,10 @@ final class ToolRouter: ToolProvider, @unchecked Sendable {
                     .init(name: "bundle_id", kind: .string(maxLength: 120), required: false, help: "The app's bundle ID, e.g. com.apple.TextEdit."),
                     .init(name: "window", kind: .string(maxLength: 120), required: false, help: "With activate or switch: the title (or part of it) of the window to work in. Only a window you opened or the task is about; never one the user is using."),
                  ]),
+        ToolSpec(mutates: false, name: "steps",
+                 help: "Do several actions in one call, in order, when you already know them from the latest observe (e.g. fill a form: type into each field, choose a dropdown option, tick a box, press Submit). Each step is checked and approved like its own tool call. Stops at the first step that fails or opens something new (a window, dialog or menu), and says which steps ran. Prefer this over one call per action.",
+                 params: [.init(name: "steps", kind: .actions(tools: ToolRouter.stepTools, max: 12), required: true,
+                                help: "Up to 12 steps, each {\"tool\": \"click\"|\"type\"|\"key\"|\"scroll\", then that tool's own arguments}, e.g. [{\"tool\": \"type\", \"element_id\": \"e4\", \"text\": \"Jordan Lee\"}, {\"tool\": \"click\", \"element_id\": \"e9\", \"choose\": \"Canada\"}].")]),
         ToolSpec(mutates: true, name: "tab",
                  help: "Browsers: list the tabs in your window (which one is showing, and all their titles), or switch to a tab by part of its title. Works in the background through the browser's Next Tab command; use it instead of clicking tabs (some browsers' tab rows can't be pressed or are hidden). After a switch, observe to read the page.",
                  params: [
@@ -230,6 +236,8 @@ final class ToolRouter: ToolProvider, @unchecked Sendable {
         switch spec.name {
         case "move", "highlight":
             result = await point(spec.name, arguments)
+        case "steps":
+            result = await steps(arguments["steps"] as? [[String: Any]] ?? [])
         case "wait":
             let ms = arguments["ms"] as? Int ?? 0
             try? await Task.sleep(for: .milliseconds(ms))

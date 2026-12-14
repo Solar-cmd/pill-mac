@@ -63,6 +63,39 @@ extension AppDelegate {
                     lines.append("item-click error=\(r2.isError) result=\(r2.text.prefix(120))")
                 }
             }
+            // 5. The whole form in one steps call, then the grader.
+            let r0 = await client.tool("observe", [:])
+            let els = ((try? JSONSerialization.jsonObject(with: Data(r0.text.utf8))) as? [String: Any])?["elements"] as? [[String: Any]] ?? []
+            func find(_ text: String, _ role: String) -> String {
+                els.first { ($0["role"] as? String)?.contains(role) == true && "\($0)".contains(text) }?["id"] as? String ?? "?"
+            }
+            let steps: [[String: Any]] = [
+                ["tool": "type", "element_id": find("Full name", "TextField"), "text": "Jordan Lee"],
+                ["tool": "type", "element_id": find("Email", "TextField"), "text": "jordan.lee@example.com"],
+                ["tool": "type", "element_id": find("Phone", "TextField"), "text": "555-0142"],
+                ["tool": "click", "element_id": find("Country", "PopUp"), "choose": "Canada"],
+                ["tool": "click", "element_id": find("Subscribe", "CheckBox")],
+                ["tool": "click", "element_id": find("Submit", "Button")],
+            ]
+            let t1 = Date()
+            let rs = await client.tool("steps", ["steps": steps])
+            let o5 = (try? JSONSerialization.jsonObject(with: Data(rs.text.utf8))) as? [String: Any]
+            lines.append("steps ms=\(Int(Date().timeIntervalSince(t1) * 1000)) error=\(rs.isError) ran=\(o5?["ran"] ?? "?")/\(o5?["of"] ?? "?") stopped=\(o5?["stopped"] ?? "-")")
+            let graded = w.screen(0).check()
+            lines.append("grader pass=\(graded.0) \(graded.1)")
+            // 5b. Human typing (with typos) into a demo field, several times.
+            let nameField = w.screen(0).view.subviewsDeep().compactMap { $0 as? NSTextField }.first { $0.accessibilityLabel() == "Full name" }
+            for k in 0..<6 {
+                nameField?.stringValue = ""
+                let r = await client.tool("type", ["element_id": find("Full name", "TextField"), "text": "Jordan Lee Smithson"])
+                let o = (try? JSONSerialization.jsonObject(with: Data(r.text.utf8))) as? [String: Any]
+                lines.append("type \(k): field=“\(nameField?.stringValue ?? "?")” error=\(r.isError) method=\(o?["method"] ?? "?") value_now=\(o?["value_now"] ?? "-")")
+            }
+            // 6. A bad step stops the batch and says so.
+            let bad = await client.tool("steps", ["steps": [["tool": "click", "element_id": "e999"], ["tool": "click", "element_id": find("Submit", "Button")]]])
+            lines.append("bad-step error=\(bad.isError) \(bad.text.prefix(160))")
+            let notAllowed = await client.tool("steps", ["steps": [["tool": "app", "action": "quit"]]])
+            lines.append("not-allowed error=\(notAllowed.isError) \(notAllowed.text.prefix(120))")
             try? await Task.sleep(for: .milliseconds(300))
             let screen = w.screen(0)
             let popup = screen.view.subviewsDeep().compactMap { $0 as? NSPopUpButton }.first

@@ -538,9 +538,19 @@ extension ToolRouter {
     /// The type tool's result. `changed.any` (same shape as click's) says whether the field's value
     /// differs from before, so typing counts as progress. Left out when the value can't be read at
     /// all, so an unreadable field neither counts as progress nor as "changed nothing".
+    /// When a field that was empty doesn't end up holding exactly the text (a stray key, a typo
+    /// fix that didn't land), say so, so the model checks and fixes it instead of moving on.
+    static func mismatch(_ text: String, before: String?, after: String?) -> String? {
+        guard let before, let after, before.isEmpty, !text.contains("\n") else { return nil }
+        let want = text.trimmingCharacters(in: .whitespaces)
+        guard after.trimmingCharacters(in: .whitespaces) != want else { return nil }
+        return "the field now reads “\(after.prefix(80))”, not exactly what you typed; select its text (cmd+a) and type it again if that's wrong"
+    }
+
     static func typedResult(_ text: String, method: String, before: String?, after: String?) -> [String: Any] {
         var out: [String: Any] = ["typed_chars": text.count, "method": method, "value_now": clip(after)]
         if before != nil || after != nil { out["changed"] = ["any": before != after] }
+        if let note = mismatch(text, before: before, after: after) { out["note"] = note }
         return out
     }
 
