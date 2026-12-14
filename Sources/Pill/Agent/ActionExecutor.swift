@@ -870,6 +870,10 @@ extension ToolRouter {
         case .failure(let e): return .error(e)
         case .success(let found): w = found
         }
+        // Moving into another window may mean one of the user's own: ask, like bringing an app forward.
+        let title = Perception.title(of: w) ?? wanted
+        let req = Policy.Request(kind: .appActivate, bundleID: app.bundleIdentifier ?? "", appName: display, windowTitle: title)
+        if let e = gate(req, action: "work in the \(display) window “\(title.prefix(60))”", note: note) { return .error(e) }
         note.target = display
         setTarget(t.pinned(to: w))
         return .json(["switched_to": Perception.title(of: w) ?? "", "app": display,
