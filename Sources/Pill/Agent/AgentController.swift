@@ -277,8 +277,8 @@ final class AgentController {
         let auto = mode == .work && (Settings.handsFree || nonstop)
         taskMode = mode
         taskAuto = auto
-        currentModel = mode == .work ? ModelRouting.fast : ModelRouting.strong(Settings.model)
-        escalated = mode != .work
+        currentModel = ModelRouting.start(Settings.model)
+        escalated = !ModelRouting.startsFast || mode != .work
         recentErrors = []
         sawDenial = false
         session.router.autoMode = auto
@@ -567,6 +567,9 @@ final class PauseState: @unchecked Sendable {
 /// Which model a /work task uses: fast first, then the user's chosen model (at least Sonnet).
 enum ModelRouting {
     static let fast = "haiku"
+    /// Off: /work starts on the strong model (Haiku first was slower on the demo: more, worse steps).
+    static let startsFast = false
+    static func start(_ chosen: String) -> String { startsFast ? fast : strong(chosen) }
     static func strong(_ chosen: String) -> String { chosen == "opus" ? "opus" : "sonnet" }
     /// Errors that mean "not allowed", not "couldn't": no model gets past these.
     static func isDenial(_ text: String) -> Bool {

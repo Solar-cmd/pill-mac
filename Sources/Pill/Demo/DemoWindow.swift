@@ -117,6 +117,15 @@ final class DemoWindow: NSWindow {
             logScroll.bottomAnchor.constraint(equalTo: stack.bottomAnchor, constant: -12),
             logScroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 120),
         ])
+        // The stopwatch and log change all the time: hidden from Accessibility so Claude's
+        // "has the screen settled?" check after each action doesn't wait them out (and so
+        // they aren't in its observe).
+        for v: NSView in [watchTitle, stopwatch, totalWatch, logHeading, logHeader, logScroll, logView] {
+            v.setAccessibilityElement(false)
+            v.setAccessibilityHidden(true)
+            (v as? NSControl)?.cell?.setAccessibilityElement(false)
+        }
+        side.setAccessibilityChildren(side.arrangedSubviews.filter { $0.isAccessibilityElement() })
         DemoLog.shared.onChange = { [weak self] in self?.refreshLog() }
         refreshLog()
         show(0)
@@ -127,10 +136,20 @@ final class DemoWindow: NSWindow {
 
     @objc private func clearLogTapped() { DemoLog.shared.clear() }
 
+    private var shownLines = 0
     private func refreshLog() {
         let clip = logScroll.contentView
         let atBottom = clip.bounds.maxY >= logView.frame.height - 8
-        logView.string = DemoLog.shared.lines.joined(separator: "\n")
+        let lines = DemoLog.shared.lines
+        let storage = logView.textStorage!
+        // Add just the new lines; rebuild only after a clear or when old lines were dropped.
+        if lines.count >= shownLines, lines.count < DemoLog.maxLines, shownLines > 0 || storage.length == 0 {
+            let new = lines.dropFirst(shownLines).map { $0 + "\n" }.joined()
+            storage.append(NSAttributedString(string: new, attributes: [.font: logView.font!, .foregroundColor: NSColor.textColor]))
+        } else {
+            logView.string = lines.map { $0 + "\n" }.joined()
+        }
+        shownLines = lines.count
         if atBottom { logView.scrollToEndOfDocument(nil) }
     }
 

@@ -218,7 +218,8 @@ private func backspaces(_ steps: [TypingStep]) -> Int {
 }
 
 @Test func workStartsFastAndEscalatesToTheChosenModel() {
-    #expect(ModelRouting.fast == "haiku")
+    #expect(ModelRouting.start("sonnet") == "sonnet")      // /work starts on Sonnet (or Opus if chosen)
+    #expect(ModelRouting.start("haiku") == "sonnet")
     #expect(ModelRouting.strong("opus") == "opus")
     #expect(ModelRouting.strong("sonnet") == "sonnet")
     #expect(ModelRouting.strong("haiku") == "sonnet")      // escalating never stays on the fast model
