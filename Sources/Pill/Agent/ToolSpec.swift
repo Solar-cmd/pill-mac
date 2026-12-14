@@ -90,15 +90,42 @@ struct ToolError: Error, Equatable {
 
 /// What a tool returns: text (JSON for structured results) and, sometimes, an image.
 struct ToolResult {
-    var text: String
+    /// A structured result, kept as a dictionary until it's sealed (or `text` is read), so the
+    /// router can read and add to it and the JSON is encoded once.
+    var object: [String: Any]?
+    private var plain: String
     var imageJPEG: Data?
     var isError = false
+
+    init(text: String, imageJPEG: Data? = nil, isError: Bool = false) {
+        plain = text
+        self.imageJPEG = imageJPEG
+        self.isError = isError
+    }
+
+    /// What the model gets: plain text, or `object` as JSON.
+    var text: String {
+        get { object.map(Self.encode) ?? plain }
+        set { plain = newValue; object = nil }
+    }
+
+    /// Encodes `object` now, so later reads of `text` don't encode it again.
+    mutating func seal() {
+        if object != nil { text = text }
+    }
 
     static func error(_ e: ToolError) -> ToolResult { ToolResult(text: e.message, isError: true) }
 
     static func json(_ object: Any) -> ToolResult {
+        guard let dict = object as? [String: Any] else { return ToolResult(text: encode(object)) }
+        var r = ToolResult(text: "")
+        r.object = dict
+        return r
+    }
+
+    private static func encode(_ object: Any) -> String {
         let data = (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])) ?? Data()
-        return ToolResult(text: String(data: data, encoding: .utf8) ?? "{}")
+        return String(data: data, encoding: .utf8) ?? "{}"
     }
 
     var content: [[String: Any]] {

@@ -171,18 +171,17 @@ final class ToolRouter: ToolProvider, @unchecked Sendable {
         let ms = Int(Date().timeIntervalSince(start) * 1000)
         let argsKey = (try? JSONSerialization.data(withJSONObject: arguments, options: [.sortedKeys]))
             .flatMap { String(data: $0, encoding: .utf8) } ?? ""
-        let changed = ((try? JSONSerialization.jsonObject(with: Data(result.text.utf8))) as? [String: Any])
-            .flatMap { $0["changed"] as? [String: Any] }?["any"] as? Bool
+        let changed = (result.object?["changed"] as? [String: Any])?["any"] as? Bool
         if let tripped = recordCall(spec, argsKey: argsKey, isError: result.isError, changed: changed, image: result.imageJPEG != nil) {
             onLimit?(tripped)
         }
         audit?.write(.init(task: taskID, step: nextStep(), tool: spec.name, target: note.target, risk: note.risk,
                            decision: spec.mutates ? note.decision : "n/a", approver: spec.mutates ? note.approver : "-",
                            result: result.isError ? result.text : "ok", ms: ms, extra: note.extra))
-        if !result.isError, var obj = (try? JSONSerialization.jsonObject(with: Data(result.text.utf8))) as? [String: Any] {
-            obj["elapsed_ms"] = Int(Date().timeIntervalSince(start) * 1000)
-            result.text = ToolResult.json(obj).text
+        if !result.isError, result.object != nil {
+            result.object?["elapsed_ms"] = Int(Date().timeIntervalSince(start) * 1000)
         }
+        result.seal()
         onCall?(spec.name, arguments, result)
         return result
     }
