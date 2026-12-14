@@ -17,14 +17,17 @@ import Testing
 
 @Test func theCraGuideCoversWhatFailed() {
     let g = AppGuides.cra
-    for needed in ["cmd+t", "key return", "cmd+l", "Switch to Tab", "Tabs > Next Tab", "Tabs > Previous Tab",
-                   "Never click the sidebar's tab rows", "Spaces > <name>", "ctrl+1", "Only the showing tab is readable",
-                   "observe (with query", "cmd+[", "cmd+]", "floating panel", "popup over your window",
-                   "Google Docs: click into the document body"] {
+    // What a probe of the real Cra showed: the window title is the showing tab; Tabs > Next Tab
+    // switches in the background; sidebar rows and the hidden tab strip don't switch.
+    for needed in ["cmd+t", "key return", "cmd+l", "window's title is the showing tab's title", "showing_tab",
+                   "tab action \"switch\"", "Tabs > Next Tab", "Never click the sidebar's tab rows", "hidden tab buttons",
+                   "Spaces > <name>", "ctrl+1", "Only the showing tab is readable", "observe (with query", "cmd+[", "cmd+]",
+                   "Search or Enter URL", "Google Docs: click into the document body"] {
         #expect(g.contains(needed), "\(needed)")
     }
+    #expect(g.count <= AppGuides.maxLength)
     let c = AppGuides.chromium
-    for needed in ["cmd+l", "cmd+t", "Only the showing tab", "Tab > Select Next Tab"] { #expect(c.contains(needed), "\(needed)") }
+    for needed in ["cmd+l", "cmd+t", "Only the showing tab", "showing_tab", "tab tool"] { #expect(c.contains(needed), "\(needed)") }
 }
 
 @Test func theOpeningIncludesTheTargetAppsGuide() {
@@ -36,4 +39,13 @@ import Testing
     let plain = TaskWindow.context(app: "TextEdit", title: "Untitled", bundleID: "com.apple.TextEdit")
     #expect(plain == TaskWindow.context(app: "TextEdit", title: "Untitled"))
     #expect(!plain.contains("Notes for"))
+}
+
+@Test func nextTabMenuIsFoundInEachBrowser() {
+    #expect(BrowserTabs.nextTabIndex([["File", "New Tab…"], ["Tabs", "Next Tab"], ["Tabs", "Previous Tab"]]) == 1)       // Cra, Arc
+    #expect(BrowserTabs.nextTabIndex([["Tab", "Select Next Tab"], ["Tab", "Select Previous Tab"]]) == 0)                 // Chrome
+    #expect(BrowserTabs.nextTabIndex([["Window", "Show Previous Tab"], ["Window", "Show Next Tab"]]) == 1)               // Safari
+    #expect(BrowserTabs.nextTabIndex([["Edit", "Copy"]]) == nil)
+    #expect(BrowserTabs.found("google docs", in: ["Algebra 2 Semester 1 Final: Study Guide - Google Docs"]) == 0)
+    #expect(BrowserTabs.found("penguin", in: ["Inbox (2,664) - Gmail"]) == nil)
 }

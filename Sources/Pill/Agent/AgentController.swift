@@ -459,6 +459,7 @@ final class AgentController {
             let t = args["text"] as? String ?? ""
             showStep("Typed “\(t.count > 30 ? t.prefix(30) + "…" : t)”")
         case "key": showStep("Pressed \(args["combo"] as? String ?? "a key")")
+        case "tab" where args["action"] as? String == "switch": showStep("Switched to the tab “\((args["title"] as? String ?? "").prefix(40))”")
         case "menu" where args["action"] as? String == "press": showStep("Chose \(args["path"] as? String ?? "a menu item")")
         case "scroll": showStep("Scrolled \(args["direction"] as? String ?? "")")
         case "app": showStep("\((args["action"] as? String ?? "").capitalized) \(args["name"] as? String ?? args["bundle_id"] as? String ?? args["window"] as? String ?? "")")

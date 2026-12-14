@@ -13,7 +13,7 @@ final class ToolRouter: ToolProvider, @unchecked Sendable {
     /// Phase 0's bridge test: observe, one verified click, finish.
     static let clickTestTools: Set<String> = ["observe", "click", "finish"]
     /// `/work`: pointing plus actions, every one of them through `Policy`.
-    static let workTools: Set<String> = pointTools.union(["click", "drag", "hover", "type", "key", "scroll", "app", "menu", "ask"])
+    static let workTools: Set<String> = pointTools.union(["click", "drag", "hover", "type", "key", "scroll", "app", "menu", "tab", "ask"])
 
     var allowed = ToolRouter.pointTools
     /// What the policy treats this task as. Point mode can't act even if a tool slips through.
@@ -170,6 +170,12 @@ final class ToolRouter: ToolProvider, @unchecked Sendable {
                     .init(name: "bundle_id", kind: .string(maxLength: 120), required: false, help: "The app's bundle ID, e.g. com.apple.TextEdit."),
                     .init(name: "window", kind: .string(maxLength: 120), required: false, help: "With activate or switch: the title (or part of it) of the window to work in. Only a window you opened or the task is about; never one the user is using."),
                  ]),
+        ToolSpec(mutates: true, name: "tab",
+                 help: "Browsers: list the tabs in your window (which one is showing, and all their titles), or switch to a tab by part of its title. Works in the background through the browser's Next Tab command; use it instead of clicking tabs (some browsers' tab rows can't be pressed or are hidden). After a switch, observe to read the page.",
+                 params: [
+                    .init(name: "action", kind: .choice(["list", "switch"]), required: true, help: "list the tabs, or switch to one."),
+                    .init(name: "title", kind: .string(maxLength: 200), required: false, help: "For switch: the tab's title or part of it, e.g. \"Google Docs\"."),
+                 ]),
         ToolSpec(mutates: true, name: "menu", help: menuHelp,
                  params: [
                     .init(name: "action", kind: .choice(["list", "press"]), required: true, help: "list the menu bar's commands, or press one."),
@@ -298,6 +304,7 @@ final class ToolRouter: ToolProvider, @unchecked Sendable {
         case "scroll": return scroll(args, note)
         case "app": return app(args, note)
         case "menu": return menu(args, note)
+        case "tab": return tab(args, note)
         case "ask": return ask(args, note)
         case "checkpoint":
             let note = args["note"] as? String ?? ""
@@ -331,7 +338,9 @@ final class ToolRouter: ToolProvider, @unchecked Sendable {
         let inPopup = snap.popup?.count ?? 0
         var result = ToolResult.json([
             "app": ["name": snap.appName, "bundle_id": snap.bundleID, "pid": Int(snap.pid)],
-            "window": ["title": snap.windowTitle, "frame": Self.frame(snap.windowFrame)],
+            "window": BrowserTabs.browsers.contains(snap.bundleID)
+                ? ["title": snap.windowTitle, "frame": Self.frame(snap.windowFrame), "showing_tab": snap.windowTitle]
+                : ["title": snap.windowTitle, "frame": Self.frame(snap.windowFrame)],
             "elements": zip(ids, snap.elements).enumerated().map { i, pair in
                 let (id, e) = pair
                 var o = e.info.json(id: id)

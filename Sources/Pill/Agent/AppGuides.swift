@@ -12,13 +12,13 @@ enum AppGuides {
     /// is a separate floating panel.
     static let cra = """
         Cra is an Arc-style browser (Chromium):
-        - Open a site: key cmd+t (or menu "File > New Tab…"), type the URL or search into the command bar, key return.
-        - Edit or reload the current tab's address: cmd+l (menu "File > Open Command Bar").
-        - Switch tabs: cmd+t, type part of the tab's title, click its "Switch to Tab" row (or key return when it's the first row). Or menu "Tabs > Next Tab" / "Tabs > Previous Tab". Never click the sidebar's tab rows: they can't be pressed, and the sidebar may be hidden.
+        - Which tab is showing: the window's title is the showing tab's title (observe gives it as showing_tab).
+        - Switch tabs: tab action "switch" with part of the title (it steps Tabs > Next Tab in the background). tab action "list" names them all. Never click the sidebar's tab rows or Chromium's hidden tab buttons: they don't switch tabs.
+        - Open a site in a new tab: key cmd+t, type the URL or search into the "Search or Enter URL…" field, key return.
+        - Change the current tab's address: key cmd+l, type, key return. Escape closes the field.
+        - Only the showing tab is readable: switch to it first, then observe (with query on long pages).
         - Spaces: menu "Spaces > <name>", or ctrl+1 … ctrl+4.
-        - Only the showing tab is readable: switch to a tab first, then observe (with query on long pages).
-        - Back / forward: cmd+[ / cmd+] (menu "Archive > Go Back" / "Go Forward").
-        - The command bar is a floating panel: observe shows it as a popup over your window.
+        - Back / forward: cmd+[ / cmd+].
         - Google Docs: click into the document body, then type.
         """
 
@@ -28,7 +28,8 @@ enum AppGuides {
         - cmd+l puts the caret in the address bar; type the URL or search, then key return.
         - cmd+t opens a new tab.
         - Only the showing tab's page is readable: switch to a tab first, then observe (with query on long pages).
-        - Switch tabs with the menu tool, e.g. menu "Tab > Select Next Tab" in Chrome (menu list with filter "tab" shows this browser's names).
+        - Which tab is showing: the window's title (observe gives it as showing_tab).
+        - Switch tabs with the tab tool (action "switch" with part of the title); tab action "list" names them all.
         """
 
     static let guides: [String: String] = [
