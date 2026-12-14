@@ -38,3 +38,72 @@ private func answeredWorkPill() -> (AppState, NSTextView, PillTextField.Coordina
     #expect(state.input == "now close it")
     #expect(state.chip == "work")
 }
+
+/// Records what the pill asks the agent controller to start.
+@MainActor
+private func recordingPill() -> (AppState, () -> [(String, Bool)]) {
+    let state = AppState()
+    var calls: [(String, Bool)] = []
+    state.onAgentTask = { _, goal, followUp in calls.append((goal, followUp)); return true }
+    return (state, { calls })
+}
+
+@MainActor
+private func sendWork(_ state: AppState, _ text: String) {
+    state.chip = "work"
+    state.input = text
+    state.submit()
+}
+
+@MainActor @Test func secondWorkInConversationIsAFollowUp() {
+    let (state, calls) = recordingPill()
+    sendWork(state, "open safari")
+    state.agentDone("Safari is open.", success: true)
+    sendWork(state, "now open a new tab")
+    #expect(calls().map(\.0) == ["open safari", "now open a new tab"])
+    #expect(calls().map(\.1) == [false, true])
+}
+
+@MainActor @Test func failedOrStoppedWorkStillContinues() {
+    let (state, calls) = recordingPill()
+    sendWork(state, "open safari")
+    state.agentDone("Couldn't find Safari.", success: false)
+    sendWork(state, "try again")
+    state.agentRunning = { true }
+    state.escapePressed()                 // stop it
+    state.agentRunning = { false }
+    sendWork(state, "and again")
+    #expect(calls().map(\.1) == [false, true, true])
+}
+
+@MainActor @Test func newConversationOrPlainAskStartsFresh() {
+    let (state, calls) = recordingPill()
+    sendWork(state, "open safari")
+    state.agentDone("Safari is open.", success: true)
+    state.reset()                         // the pill closed
+    sendWork(state, "open mail")
+    state.agentDone("Mail is open.", success: true)
+    // A plain ask in between (offline /screen: it stops before anything runs).
+    state.isOnline = false
+    state.chip = "screen"
+    state.input = "what's this"
+    state.submit()
+    #expect(state.error?.contains("offline") == true)
+    state.isOnline = true
+    sendWork(state, "open maps")
+    #expect(calls().map(\.1) == [false, false, false])
+}
+
+@Test func launchPlans() {
+    // Fresh task: the goal as is, a new session.
+    #expect(AgentController.launch(goal: "open safari", resumeSession: nil, followUpSession: nil)
+            == .init(prompt: "open safari", session: nil))
+    // Follow-up: the new goal in the previous task's session.
+    let f = AgentController.launch(goal: "now a new tab", resumeSession: nil, followUpSession: "s1")
+    #expect(f.session == "s1")
+    #expect(f.prompt.hasSuffix("now a new tab"))
+    // /resume is unchanged: the old goal, continued in its session (wins over a follow-up).
+    let r = AgentController.launch(goal: "open safari", resumeSession: "s0", followUpSession: "s1")
+    #expect(r == .init(prompt: "Continue the goal from the last completed step. Observe first: the screen may have changed. The goal: open safari",
+                       session: "s0"))
+}

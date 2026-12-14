@@ -78,6 +78,7 @@ extension AppState {
         case "new", "clear":
             saveLastChat()
             history = []
+            lastTurnWasWork = false
             answer = "Started a new conversation."
         case "help", "":
             answer = commands.map { "\($0.usage) — \($0.help)" }.joined(separator: "\n")

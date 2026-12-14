@@ -68,8 +68,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             agent.onPaused = { [weak self] paused in self?.state.agentPaused(paused) }
             agent.onProgress = { [weak self] step, limit in self?.state.agentProgress(step, of: limit) }
         }
-        state.onAgentTask = { [weak self] mode, goal in
-            MainActor.assumeIsolated { self?.agent.start(mode, goal: goal) ?? false }
+        state.onAgentTask = { [weak self] mode, goal, followUp in
+            MainActor.assumeIsolated { self?.agent.start(mode, goal: goal, followUp: followUp) ?? false }
         }
         state.onStopAgent = { [weak self] in MainActor.assumeIsolated { self?.agent.stop() } }
         state.agentRunning = { [weak self] in MainActor.assumeIsolated { self?.agent.isRunning ?? false } }

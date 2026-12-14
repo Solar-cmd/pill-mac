@@ -3,6 +3,7 @@ import AppKit
 /// Questions that bring extra context: screenshots, copied images, the last chat.
 extension AppState {
     func askAboutScreen(_ question: String) {
+        lastTurnWasWork = false
         guard isOnline else { error = "/screen needs Claude, and you're offline."; return }
         guard ScreenGrab.hasPermission else {
             CGRequestScreenCaptureAccess()   // shows macOS's prompt and lists Pill in System Settings
@@ -26,6 +27,7 @@ extension AppState {
 
     /// Sends an image (screenshot or copied picture) with the question. Images need Claude.
     func askWithImage(_ question: String, image: Data, note: String, label: String) {
+        lastTurnWasWork = false
         guard isOnline else { error = "Images need Claude, and you're offline."; return }
         isLoading = true
         footnote = note
@@ -56,6 +58,7 @@ extension AppState {
             return
         }
         history = turns
+        lastTurnWasWork = false
         input = last.user
         lastSubmitted = last.user
         answer = last.assistant

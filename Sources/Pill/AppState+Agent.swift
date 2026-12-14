@@ -14,7 +14,7 @@ extension AppState {
             return
         }
         guard isOnline else { error = "/work needs Claude, and you're offline."; return }
-        guard onAgentTask?(mode, goal) == true else { error = "Claude is already working on something."; return }
+        guard onAgentTask?(mode, goal, lastTurnWasWork) == true else { error = "Claude is already working on something."; return }
         isLoading = true
         footnote = Settings.handsFree ? "Auto · Esc stops" : "Working · Esc stops"
     }
@@ -29,6 +29,7 @@ extension AppState {
         prompt = nil
         guard isLoading else { return }        // closed or replaced meanwhile
         isLoading = false
+        lastTurnWasWork = true                 // a follow-up /work continues this task
         if success {
             answer = text
             footnote = "Done by Claude · /log shows each step"
@@ -89,6 +90,7 @@ extension AppState {
         if agentRunning() {
             onStopAgent?()
             isLoading = false
+            lastTurnWasWork = true
             answer = ""
             error = "Stopped. Nothing more will happen."
             footnote = nil

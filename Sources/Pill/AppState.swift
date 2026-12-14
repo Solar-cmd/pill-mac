@@ -50,7 +50,11 @@ final class AppState: ObservableObject {
     var keysWithoutFocus = false
     var onEscape: (() -> Void)?
     /// Starts an agent task (/work); returns false if one is already running.
-    var onAgentTask: ((AgentMode, String) -> Bool)?
+    /// The flag: continue the previous task's Claude session (a follow-up in this conversation).
+    var onAgentTask: ((AgentMode, String, Bool) -> Bool)?
+    /// The previous turn in this conversation was a /work task (finished, failed or stopped),
+    /// so the next /work continues its Claude session. Cleared by a plain ask and a new conversation.
+    var lastTurnWasWork = false
     /// Stops a running agent task (a new message, closing the pill).
     var onStopAgent: (() -> Void)?
     /// Whether an agent task is running (Esc stops it instead of closing the pill).
@@ -180,6 +184,7 @@ final class AppState: ObservableObject {
         footnote = nil
         isLoading = false
         history = []
+        lastTurnWasWork = false
         pendingQuestion = nil
         lastSubmitted = nil
         isCommandOutput = false
@@ -384,6 +389,7 @@ final class AppState: ObservableObject {
             return
         }
         pendingQuestion = historyQuestion ?? q
+        lastTurnWasWork = false
         if nextDetailed { detailed = true; nextDetailed = false }
 
         let backend = oneBackend ?? (oneModel != nil ? "claude" : self.backend)

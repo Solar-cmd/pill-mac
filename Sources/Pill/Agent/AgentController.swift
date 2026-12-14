@@ -111,6 +111,8 @@ final class AgentController {
     private var limitReason: String?
     private var goal = ""
     private var sessionID: String?
+    /// The last task's Claude session, continued by a follow-up /work in the same conversation.
+    private(set) var lastSessionID: String?
     private var started = Date()
     private var steps = 0
     private(set) var stopReason: String?
@@ -126,17 +128,39 @@ final class AgentController {
         return nil
     }
 
-    /// Returns false if a task is already running (one at a time).
+    /// What the CLI is started with: the prompt, and the Claude session to continue (if any).
+    struct Launch: Equatable {
+        let prompt: String
+        let session: String?
+    }
+
+    /// `/resume` re-runs the old goal in its session; a follow-up sends the new goal in the
+    /// previous task's session (so Claude remembers it); otherwise a fresh session.
+    nonisolated static func launch(goal: String, resumeSession: String?, followUpSession: String?) -> Launch {
+        if let resumeSession {
+            return Launch(prompt: "Continue the goal from the last completed step. Observe first: the screen may have changed. The goal: \(goal)",
+                          session: resumeSession)
+        }
+        if let followUpSession {
+            return Launch(prompt: "The user's follow-up to your previous task. Observe first: the screen may have changed. \(goal)",
+                          session: followUpSession)
+        }
+        return Launch(prompt: goal, session: nil)
+    }
+
+    /// Returns false if a task is already running (one at a time). `followUp`: continue the
+    /// last task's Claude session with this new goal. Limits, policy and auto mode start fresh.
     @discardableResult
-    func start(_ mode: AgentMode, goal: String, resumeSession: String? = nil) -> Bool {
+    func start(_ mode: AgentMode, goal: String, resumeSession: String? = nil, followUp: Bool = false) -> Bool {
         guard !isRunning else { return false }
+        let launch = Self.launch(goal: goal, resumeSession: resumeSession, followUpSession: followUp ? lastSessionID : nil)
         guard let target = target() else {
             finish("No app is in front to look at.", success: false)
             return true
         }
         isRunning = true
         self.goal = goal
-        sessionID = resumeSession
+        sessionID = launch.session
         started = Date()
         steps = 0
         limitReason = nil
@@ -212,9 +236,8 @@ final class AgentController {
             guard self.session === session else { return }      // stopped meanwhile
             let runner = AgentRunner()
             self.runner = runner
-            let prompt = resumeSession == nil ? goal
-                : "Continue the goal from the last completed step. Observe first: the screen may have changed. The goal: \(goal)"
-            runner.start(goal: prompt, tools: Array(mode.tools), modePrompt: mode.prompt(auto: auto), resume: resumeSession) { [weak self] event in
+            runner.start(goal: launch.prompt, tools: Array(mode.tools), modePrompt: mode.prompt(auto: auto),
+                         resume: launch.session) { [weak self] event in
                 guard let self, self.session === session else { return }
                 switch event {
                 case .started(let id, _):
@@ -294,6 +317,7 @@ final class AgentController {
     }
 
     private func record(outcome: String, summary: String) {
+        lastSessionID = sessionID
         TaskStore.add(.init(id: router?.taskID ?? "-", goal: goal, started: started, ended: Date(), outcome: outcome,
                             summary: summary, steps: steps, sessionID: sessionID))
     }
