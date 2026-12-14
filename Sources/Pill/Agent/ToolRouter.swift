@@ -31,6 +31,12 @@ final class ToolRouter: ToolProvider, @unchecked Sendable {
     var askUser: ((String, @escaping (String?) -> Void) -> Void)?
     /// When the user last typed, clicked or scrolled (Pill's own events don't count).
     var lastRealInput: () -> Date? = { nil }
+    /// Steps that need the screen wait for the user to be idle this long, for at most
+    /// `screenWaitLimit` (shorter in self-tests).
+    var screenIdleNeeded = ScreenWait.idleNeeded
+    var screenWaitLimit = ScreenWait.limit
+    /// Waiting for the user to be idle before borrowing the screen (true), or done waiting (main thread).
+    var onScreenWait: ((Bool) -> Void)?
     var audit: AuditLog? = .shared
     /// Unanswered approvals count as denied after this long (shorter in self-tests).
     var approvalTimeout: TimeInterval = ToolRouter.defaultApprovalTimeout

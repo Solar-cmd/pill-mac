@@ -182,44 +182,52 @@ extension ToolRouter {
         }
     }
 
-    /// Brings the app forward, waits for the user to be idle, clicks with tagged events, and
-    /// puts the pointer back where it was. Only after the user approved it. `before` is a snapshot
+    /// A real click, which needs the screen: borrows it (`borrowScreen`: waits for the user to be
+    /// idle, brings the app forward, gives the front back after), clicks with tagged events, and
+    /// puts the pointer back where it was. Only after the policy gate. `before` is a snapshot
     /// just taken (by a press that did nothing); without one it takes its own.
     private func pointerClick(at p: CGPoint, count: Int, target t: AgentTarget, note: CallNote,
                               before known: Perception.Snapshot? = nil) -> ToolResult {
         guard t.app != nil else { return .error(ToolError("the app is no longer running")) }
         note.extra["method"] = "pointer"
         let before = known ?? (try? Perception.snapshot(t, maxElements: 300))
-        bringForward(t)
-        guard waitForIdle() else { return .error(ToolError("the user kept using the mouse or keyboard; click not done")) }
-        if isCancelled { return .error(ToolError("the task was stopped")) }
-        // Only ever click the app that was approved: if another window covers that spot, don't.
-        guard Self.windowOwner(at: p) == t.pid else {
-            return .error(ToolError("another window covers that spot, so Pill didn't click; observe again"))
+        return borrowScreen(t, note: note) { interrupted in
+            if isCancelled { return .error(ToolError("the task was stopped")) }
+            // Only ever click the app that was approved: if another window covers that spot, don't.
+            guard Self.windowOwner(at: p) == t.pid else {
+                return .error(ToolError("another window covers that spot, so Pill didn't click; observe again"))
+            }
+            showAction(at: p)
+            if interrupted() { return .error(isCancelled ? ToolError("the task was stopped") : Self.interrupted("the click")) }
+            let home = CGEvent(source: nil)?.location ?? p
+            let src = CGEventSource(stateID: .privateState)
+            func post(_ type: CGEventType, _ at: CGPoint, clicks: Int = 1) {
+                guard let e = CGEvent(mouseEventSource: src, mouseType: type, mouseCursorPosition: at, mouseButton: .left) else { return }
+                e.setIntegerValueField(.mouseEventClickState, value: Int64(clicks))
+                PillEvent.tagged(e).post(tap: .cghidEventTap)
+            }
+            post(.mouseMoved, p)
+            Thread.sleep(forTimeInterval: 0.03)
+            var clicked = 0
+            for n in 1...count {
+                if interrupted() { break }      // the user or Stop: no further clicks
+                post(.leftMouseDown, p, clicks: n)
+                post(.leftMouseUp, p, clicks: n)
+                clicked += 1
+                Thread.sleep(forTimeInterval: 0.04)
+            }
+            post(.mouseMoved, home)        // the user's pointer goes back where it was
+            Thread.sleep(forTimeInterval: 0.03)
+            let now = CGEvent(source: nil)?.location ?? .zero
+            let restored = hypot(now.x - home.x, now.y - home.y) < 1.5
+            note.extra["pointer_restored"] = restored
+            if clicked < count {
+                if isCancelled { return .error(ToolError("the task was stopped")) }
+                return .error(Self.interrupted(clicked == 0 ? "the click" : "the double click (after \(clicked) of \(count) clicks)"))
+            }
+            let changed = Self.changes(before, Self.settled(t))
+            return .json(["clicked": [Int(p.x), Int(p.y)], "method": "pointer", "pointer_restored": restored, "changed": changed])
         }
-        showAction(at: p)
-        let home = CGEvent(source: nil)?.location ?? p
-        let src = CGEventSource(stateID: .privateState)
-        func post(_ type: CGEventType, _ at: CGPoint, clicks: Int = 1) {
-            guard !isCancelled || type == .mouseMoved,
-                  let e = CGEvent(mouseEventSource: src, mouseType: type, mouseCursorPosition: at, mouseButton: .left) else { return }
-            e.setIntegerValueField(.mouseEventClickState, value: Int64(clicks))
-            PillEvent.tagged(e).post(tap: .cghidEventTap)
-        }
-        post(.mouseMoved, p)
-        Thread.sleep(forTimeInterval: 0.03)
-        for n in 1...count {
-            post(.leftMouseDown, p, clicks: n)
-            post(.leftMouseUp, p, clicks: n)
-            Thread.sleep(forTimeInterval: 0.04)
-        }
-        post(.mouseMoved, home)        // the user's pointer goes back where it was
-        Thread.sleep(forTimeInterval: 0.03)
-        let now = CGEvent(source: nil)?.location ?? .zero
-        let restored = hypot(now.x - home.x, now.y - home.y) < 1.5
-        note.extra["pointer_restored"] = restored
-        let changed = Self.changes(before, Self.settled(t))
-        return .json(["clicked": [Int(p.x), Int(p.y)], "method": "pointer", "pointer_restored": restored, "changed": changed])
     }
 
     /// Brings the approved app forward. macOS may decline a plain activate while you're busy
@@ -264,18 +272,6 @@ extension ToolRouter {
             return pid
         }
         return nil
-    }
-
-    /// Synthetic input waits for ≥300 ms without real input (up to 3 s).
-    private func waitForIdle() -> Bool {
-        let deadline = Date().addingTimeInterval(3)
-        while Date() < deadline {
-            if isCancelled { return false }
-            guard let last = lastRealInput() else { return true }
-            if Date().timeIntervalSince(last) >= 0.3 { return true }
-            Thread.sleep(forTimeInterval: 0.05)
-        }
-        return false
     }
 
     // MARK: type
@@ -413,27 +409,28 @@ extension ToolRouter {
             note.extra["method"] = "keys"
             return .json(["pressed": combo, "method": "keys", "changed": Self.changes(before, Self.settled(t))])
         }
-        // Other shortcuts with ⌘/⌃/⌥ only reach the app in front: bring it forward first (asks).
+        // Other shortcuts with ⌘/⌃/⌥ only reach the app in front: bringing it forward asks first,
+        // then the screen is borrowed (once the user is idle) and given back after.
         if NSWorkspace.shared.frontmostApplication?.processIdentifier != t.pid {
             let fr = Policy.Request(kind: .appActivate, bundleID: req.bundleID, appName: req.appName, windowTitle: req.windowTitle)
             if let e = gate(fr, action: "bring \(req.appName) forward to press \(combo)", note: note) { return .error(e) }
-            bringForward(t)
+        }
+        return borrowScreen(t, note: note) { interrupted in
             guard NSWorkspace.shared.frontmostApplication?.processIdentifier == t.pid else {
                 return .error(ToolError("\(req.appName) couldn't be brought to the front, so \(combo) wasn't pressed"))
             }
+            if interrupted() {
+                return .error(isCancelled ? ToolError("the task was stopped") : Self.interrupted("\(combo) (not pressed)"))
+            }
+            let src = CGEventSource(stateID: .privateState)
+            for down in [true, false] {
+                guard let e = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: down) else { continue }
+                e.flags = flags
+                PillEvent.tagged(e).post(tap: .cghidEventTap)
+            }
+            note.extra["method"] = "keys-front"
+            return .json(["pressed": combo, "method": "keys (app in front)", "changed": Self.changes(before, Self.settled(t))])
         }
-        guard waitForIdle(), !isCancelled else { return .error(ToolError("not pressed: the user was typing, or the task was stopped")) }
-        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == t.pid else {
-            return .error(ToolError("\(req.appName) is no longer in front, so \(combo) wasn't pressed"))
-        }
-        let src = CGEventSource(stateID: .privateState)
-        for down in [true, false] {
-            guard let e = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: down) else { continue }
-            e.flags = flags
-            PillEvent.tagged(e).post(tap: .cghidEventTap)
-        }
-        note.extra["method"] = "keys-front"
-        return .json(["pressed": combo, "method": "keys (app in front)", "changed": Self.changes(before, Self.settled(t))])
     }
 
     private func postKey(_ code: CGKeyCode, flags: CGEventFlags, pid: pid_t) {
@@ -597,28 +594,43 @@ extension ToolRouter {
             DispatchQueue.main.sync { _ = running?.terminate() }
             return .json(["asked_to_quit": display, "note": "the app may ask to save first; observe to check"])
         default:
+            // Bringing an app forward needs the screen: borrowed once the user is idle, and the
+            // app they were in goes back in front afterwards; later tools act in this app.
+            let previous = DispatchQueue.main.sync { NSWorkspace.shared.frontmostApplication?.processIdentifier }
             var pid = running?.processIdentifier
-            if let running {
-                DispatchQueue.main.sync { _ = running.activate() }
-            } else if let url {
-                let sem = DispatchSemaphore(value: 0)
-                let config = NSWorkspace.OpenConfiguration()
-                config.activates = true
-                NSWorkspace.shared.openApplication(at: url, configuration: config) { app, _ in
-                    pid = app?.processIdentifier
-                    sem.signal()
+            let opened = borrowScreen(running.map { AgentTarget(pid: $0.processIdentifier) }, note: note,
+                                      actingIn: { pid }) { interrupted in
+                if interrupted() {
+                    return .error(isCancelled ? ToolError("the task was stopped") : Self.interrupted("\(action) \(display)"))
                 }
-                _ = sem.wait(timeout: .now() + 10)
+                if running == nil, let url {
+                    let sem = DispatchSemaphore(value: 0)
+                    let config = NSWorkspace.OpenConfiguration()
+                    config.activates = true
+                    NSWorkspace.shared.openApplication(at: url, configuration: config) { app, _ in
+                        pid = app?.processIdentifier
+                        sem.signal()
+                    }
+                    _ = sem.wait(timeout: .now() + 10)
+                }
+                guard let pid else { return .error(ToolError("\(display) didn't start")) }
+                // Wait for a window, then act there from now on.
+                let target = AgentTarget(pid: pid)
+                let deadline = Date().addingTimeInterval(4)
+                while (try? Perception.window(of: target)) == nil && Date() < deadline { Thread.sleep(forTimeInterval: 0.1) }
+                return .json([:])
             }
+            if opened.isError { return opened }
             guard let pid else { return .error(ToolError("\(display) didn't start")) }
-            // Wait for a window, then act there from now on.
             let target = AgentTarget(pid: pid)
-            let deadline = Date().addingTimeInterval(4)
-            while (try? Perception.window(of: target)) == nil && Date() < deadline { Thread.sleep(forTimeInterval: 0.1) }
             retarget(target)
             approvedApps.insert(id)
-            return .json([action == "launch" ? "launched" : "activated": display, "now_acting_in": display,
-                          "has_window": (try? Perception.window(of: target)) != nil])
+            var out: [String: Any] = [action == "launch" ? "launched" : "activated": display, "now_acting_in": display,
+                                      "has_window": (try? Perception.window(of: target)) != nil]
+            if previous != pid {
+                out["note"] = "\(display) came forward briefly and the user's app is back in front; later tools act in \(display) in the background"
+            }
+            return .json(out)
         }
     }
 

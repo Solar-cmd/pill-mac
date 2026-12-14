@@ -46,3 +46,66 @@ private func window(_ pid: pid_t, _ number: Int, _ rect: CGRect, alpha: Double =
     #expect(owner(CGPoint(x: 250, y: 20), 15) == nil)     // …but the pill still isn't
     #expect(owner(CGPoint(x: 5000, y: 5000), nil) == nil)
 }
+
+// MARK: Borrowing the screen
+
+@Test func screenWaitStepsInOrder() {
+    let t0 = Date(timeIntervalSince1970: 1000)
+    let step = { (now: Double, last: Double?, cancelled: Bool) in
+        ScreenWait.step(now: t0 + now, started: t0, lastInput: last.map { t0 + $0 }, cancelled: cancelled)
+    }
+    #expect(step(0, nil, false) == .go)              // the user hasn't touched anything
+    #expect(step(0, -3, false) == .go)               // idle for 3 s already
+    #expect(step(0, -2.9, false) == .wait)
+    #expect(step(119, 118, false) == .wait)
+    #expect(step(120, 119, false) == .giveUp)        // busy for two minutes
+    #expect(step(120, 117, false) == .go)            // idle wins over the limit
+    #expect(step(5, -10, true) == .stopped)          // Stop wins over everything
+}
+
+/// A fake clock that each sleep moves forward.
+private final class Clock {
+    var now = Date(timeIntervalSince1970: 0)
+    var slept = 0
+    func sleep(_ s: TimeInterval) { now += s; slept += 1 }
+}
+
+@Test func screenWaitGoesOnceTheUserHasBeenIdle() {
+    let clock = Clock()
+    var shown: [Bool] = []
+    let lastInput = clock.now + 1                 // still typing for another second
+    let r = ScreenWait.wait(now: { clock.now }, lastInput: { clock.now < lastInput ? clock.now : lastInput },
+                            cancelled: { false }, sleep: clock.sleep, waiting: { shown.append($0) })
+    #expect(r == .go)
+    #expect(abs(clock.now.timeIntervalSince1970 - 4) < 0.06)   // 1 s busy + 3 s idle
+    #expect(shown == [true, false])
+}
+
+@Test func screenWaitDoesNotShowWaitingWhenIdleAlready() {
+    let clock = Clock()
+    var shown: [Bool] = []
+    let r = ScreenWait.wait(now: { clock.now }, lastInput: { nil }, cancelled: { false },
+                            sleep: clock.sleep, waiting: { shown.append($0) })
+    #expect(r == .go && shown.isEmpty && clock.slept == 0)
+}
+
+@Test func screenWaitGivesUpAfterTheLimit() {
+    let clock = Clock()
+    let r = ScreenWait.wait(now: { clock.now }, lastInput: { clock.now }, cancelled: { false }, sleep: clock.sleep)
+    #expect(r == .giveUp)
+    #expect(abs(clock.now.timeIntervalSince1970 - ScreenWait.limit) < 0.06)
+}
+
+@Test func screenWaitEndsWithinASliceOfStop() {
+    let clock = Clock()
+    var stopAt: Date?
+    let r = ScreenWait.wait(now: { clock.now }, lastInput: { clock.now },
+                            cancelled: {
+                                if clock.now.timeIntervalSince1970 >= 10 && stopAt == nil { stopAt = clock.now }
+                                return stopAt != nil
+                            },
+                            sleep: clock.sleep)
+    #expect(r == .stopped)
+    #expect(ScreenWait.slice <= 0.1)
+    #expect(clock.now.timeIntervalSince(stopAt!) <= 0.1)
+}

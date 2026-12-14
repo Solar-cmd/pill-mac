@@ -88,6 +88,8 @@ final class AgentController {
     /// mid-task doesn't change what Claude is looking at.
     var target: () -> AgentTarget? = AgentTarget.frontmost
     var onStep: ((String) -> Void)?
+    /// The last progress line shown, put back after "Waiting for a moment to use the screen…".
+    private var shownStep = ""
     var onDone: ((_ summary: String, _ success: Bool) -> Void)?
     /// Show an approval or a question in the pill; the reply closure is called once.
     var onApproval: ((Approval, @escaping (Approval.Answer) -> Void) -> Void)?
@@ -234,7 +236,13 @@ final class AgentController {
         session.router.onCall = { [weak self] tool, args, result in
             DispatchQueue.main.async { self?.describe(tool, args, result, app: target.app?.localizedName) }
         }
-        session.router.onCheckpoint = { [weak self] note in self?.onStep?(note) }
+        session.router.onScreenWait = { [weak self] waiting in
+            MainActor.assumeIsolated {
+                guard let self, self.session === session else { return }
+                self.onStep?(waiting ? Self.screenWaitText : self.shownStep)
+            }
+        }
+        session.router.onCheckpoint = { [weak self] note in MainActor.assumeIsolated { self?.showStep(note) } }
         // Done the moment Claude calls finish; no waiting for the CLI's closing message.
         session.router.onFinish = { [weak self] text, success in
             MainActor.assumeIsolated {
@@ -243,7 +251,7 @@ final class AgentController {
             }
         }
         self.session = session
-        onStep?("Looking…")
+        showStep("Looking…")
 
         Task { @MainActor in
             do { try await session.start() } catch {
@@ -269,6 +277,13 @@ final class AgentController {
             }
         }
         return true
+    }
+
+    nonisolated static let screenWaitText = "Waiting for a moment to use the screen…"
+
+    private func showStep(_ text: String) {
+        shownStep = text
+        onStep?(text)
     }
 
     /// Answers the approval the pill shows.
@@ -340,7 +355,7 @@ final class AgentController {
     private func limitReached(_ why: String, session: AgentSession) {
         guard isRunning, self.session === session, limitReason == nil else { return }
         limitReason = why
-        onStep?("Stopping: \(why)")
+        showStep("Stopping: \(why)")
         // Claude gets a few seconds to call finish; otherwise Pill ends the task itself.
         DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
             guard let self, self.isRunning, self.session === session else { return }
@@ -402,17 +417,17 @@ final class AgentController {
         onProgress?(steps, 30)
         guard !result.isError else { return }
         switch tool {
-        case "observe": onStep?("Looking at \(app ?? "the window")…")
+        case "observe": showStep("Looking at \(app ?? "the window")…")
         case "highlight", "move":
-            if let label = args["label"] as? String, !label.isEmpty { onStep?("Pointing at “\(label)”") }
-            else { onStep?("Pointing…") }
-        case "click": onStep?("Clicked")
+            if let label = args["label"] as? String, !label.isEmpty { showStep("Pointing at “\(label)”") }
+            else { showStep("Pointing…") }
+        case "click": showStep("Clicked")
         case "type":
             let t = args["text"] as? String ?? ""
-            onStep?("Typed “\(t.count > 30 ? t.prefix(30) + "…" : t)”")
-        case "key": onStep?("Pressed \(args["combo"] as? String ?? "a key")")
-        case "scroll": onStep?("Scrolled \(args["direction"] as? String ?? "")")
-        case "app": onStep?("\((args["action"] as? String ?? "").capitalized) \(args["name"] as? String ?? args["bundle_id"] as? String ?? "")")
+            showStep("Typed “\(t.count > 30 ? t.prefix(30) + "…" : t)”")
+        case "key": showStep("Pressed \(args["combo"] as? String ?? "a key")")
+        case "scroll": showStep("Scrolled \(args["direction"] as? String ?? "")")
+        case "app": showStep("\((args["action"] as? String ?? "").capitalized) \(args["name"] as? String ?? args["bundle_id"] as? String ?? "")")
         default: break
         }
     }

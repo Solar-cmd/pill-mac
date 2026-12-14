@@ -93,7 +93,30 @@ extension AppDelegate {
         let before = window.presses
         let pointer = await client.tool("click", ["x": Int(pressFrame.midX), "y": Int(pressFrame.midY)])
         print("SELFTEST work pointer asked=\(asked) error=\(pointer.isError) text=[\(pointer.isError ? pointer.text : "")] presses+\(window.presses - before) pointer-restored=\(pointer.json?["pointer_restored"] ?? "-")")
+        let frontAfterPointer = NSWorkspace.shared.frontmostApplication
         _ = previous?.activate()               // give the user's app its focus back
+
+        // 6a. Borrowing the screen: a pointer click waits until the user has been idle (shortened
+        // here), showing that in the pill; if they never are, it gives up and says why.
+        var waits: [Bool] = []
+        router.onScreenWait = { waits.append($0) }
+        let busySince = Date()
+        router.lastRealInput = { busySince }
+        router.screenIdleNeeded = 0.8
+        let beforeWait = window.presses
+        let w0 = Date()
+        let waitedClick = await client.tool("click", ["x": Int(pressFrame.midX), "y": Int(pressFrame.midY)])
+        let waitedFor = Date().timeIntervalSince(w0)
+        let frontAfterWait = NSWorkspace.shared.frontmostApplication
+        router.lastRealInput = { Date() }      // busy all the time
+        router.screenWaitLimit = 0.6
+        let busy = await client.tool("click", ["x": Int(pressFrame.midX), "y": Int(pressFrame.midY)])
+        router.lastRealInput = { nil }
+        router.screenIdleNeeded = ScreenWait.idleNeeded
+        router.screenWaitLimit = ScreenWait.limit
+        try? await Task.sleep(for: .milliseconds(100))
+        print(String(format: "SELFTEST work borrow waited=%.1fs", waitedFor) + " error=\(waitedClick.isError) presses+\(window.presses - beforeWait) shown=\(waits) front-given-back=\(frontAfterPointer?.processIdentifier == previous?.processIdentifier && frontAfterWait?.processIdentifier == previous?.processIdentifier) busy=[\(busy.text.prefix(120))]")
+        _ = previous?.activate()
 
         freshWatchdog()
         // 6b. You took over: actions wait while paused, run once you let go, and give up if you don't.
@@ -118,11 +141,17 @@ extension AppDelegate {
         // test window does; one beside it, over whatever else is there, doesn't.
         let testTarget = AgentTarget(pid: getpid(), windowTitle: AgentTestWindow.title)
         let monitor = RealInputMonitor()
-        var decisions: [Bool] = []
+        // Keyed by where they happened: your own input during the test may arrive too.
+        var decisions: [(CGPoint, Bool)] = []
         monitor.onRealInput = { event in
-            MainActor.assumeIsolated { decisions.append(RealInputMonitor.pausesTask(event, target: testTarget)) }
+            MainActor.assumeIsolated { decisions.append((event.location, RealInputMonitor.pausesTask(event, target: testTarget))) }
+        }
+        let decided = { (spot: CGPoint) in
+            decisions.first { hypot($0.0.x - spot.x, $0.0.y - spot.y) < 1 }.map { "\($0.1)" } ?? "-"
         }
         let tapped = monitor.start()
+        window.orderFrontRegardless()          // above the user's app again, which got the front back
+        try? await Task.sleep(for: .milliseconds(150))
         let space = CoordinateSpace.current
         let topLeft = space.topLeft(fromAppKit: CGPoint(x: window.frame.minX, y: window.frame.maxY))
         let inside = CGPoint(x: topLeft.x + window.frame.width / 2, y: topLeft.y + window.frame.height / 2)
@@ -136,9 +165,13 @@ extension AppDelegate {
             try? await Task.sleep(for: .milliseconds(200))
         }
         monitor.stop()
+        // A posted scroll carries its location by moving the pointer there: put it back.
+        CGWarpMouseCursorPosition(pointer0)
+        CGAssociateMouseAndMouseCursorPosition(1)
+        try? await Task.sleep(for: .milliseconds(50))
         let pointer1 = CGEvent(source: nil)?.location ?? .zero
         let keyHere = RealInputMonitor.pausesTask(.key, frontmost: getpid(), windowOwner: nil, target: getpid())
-        print("SELFTEST work takeover-where tap=\(tapped) over-task-window=\(decisions.first.map(String.init) ?? "-") beside-it=\(decisions.dropFirst().first.map(String.init) ?? "-") pointer-moved=\(hypot(pointer1.x - pointer0.x, pointer1.y - pointer0.y) > 1) key-into-task-app=\(keyHere)")
+        print("SELFTEST work takeover-where tap=\(tapped) over-task-window=\(decided(inside)) beside-it=\(decided(beside)) pointer-moved=\(hypot(pointer1.x - pointer0.x, pointer1.y - pointer0.y) > 1) key-into-task-app=\(keyHere)")
 
         // 6c. Loops and budgets: the same action three times, changing nothing, trips it; then only finish runs.
         var limits: [String] = []
