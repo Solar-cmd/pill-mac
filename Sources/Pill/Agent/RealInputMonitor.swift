@@ -6,7 +6,8 @@ import CoreGraphics
 /// It only listens (a tap can't change or drop events), and only runs while a task does, so
 /// nothing is watching while Claude is idle.
 ///
-/// It catches the panic hotkey, and a real click or key pauses the task: the user has taken over.
+/// It catches the panic hotkey, and a real click, scroll or key into the task's app pauses the
+/// task: the user has taken over there. Input into other apps doesn't (see `pausesTask`).
 final class RealInputMonitor: @unchecked Sendable {
     enum Kind: Equatable {
         case own      // Pill made it
@@ -32,9 +33,64 @@ final class RealInputMonitor: @unchecked Sendable {
         return .real
     }
 
+    /// One real key press, click or scroll.
+    struct Input: Equatable {
+        enum Kind: Equatable { case key, click, scroll }
+        let kind: Kind
+        /// Global top-left screen point (the pointer, for clicks and scrolls).
+        let location: CGPoint
+    }
+
+    /// Whether the user's input goes to the app Claude is working in, so the task should pause.
+    /// A key counts when the task's app is in front; a click or scroll when the window under it
+    /// (`windowOwner`, from `windowOwner(at:)`) is one of that app's. Input anywhere else doesn't.
+    static func pausesTask(_ kind: Input.Kind, frontmost: pid_t?, windowOwner: pid_t?, target: pid_t) -> Bool {
+        switch kind {
+        case .key: frontmost == target
+        case .click, .scroll: windowOwner == target
+        }
+    }
+
+    /// Who gets a click at `p` (global top-left): the owner of the topmost on-screen window that
+    /// contains it, from a `CGWindowListCopyWindowInfo` list (front to back). See-through windows
+    /// and `skip` (Pill's click-through overlays: Claude's cursor) are passed over. Pill's own
+    /// windows are its own (`ownPID`) only when they're `ownTarget` (the self-tests' window);
+    /// any other Pill window, like the pill, belongs to no app's task: nil.
+    static func windowOwner(at p: CGPoint, in list: [[String: Any]], skip: Set<Int>, ownPID: pid_t, ownTarget: Int?) -> pid_t? {
+        for w in list {
+            guard let pid = (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
+                  let b = w[kCGWindowBounds as String] as? NSDictionary,
+                  let r = CGRect(dictionaryRepresentation: b), r.contains(p) else { continue }
+            let number = (w[kCGWindowNumber as String] as? NSNumber)?.intValue ?? 0
+            let alpha = (w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1
+            if alpha < 0.05 || skip.contains(number) { continue }
+            if pid == ownPID { return number == ownTarget ? pid : nil }
+            return pid
+        }
+        return nil
+    }
+
+    /// The live lookup for `windowOwner(at:in:…)`. Main thread (it reads Pill's own windows).
+    @MainActor
+    static func windowOwner(at p: CGPoint, target: AgentTarget) -> pid_t? {
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        let me = getpid()
+        let skip = Set(NSApp.windows.filter(\.ignoresMouseEvents).map(\.windowNumber))
+        let own = target.pid == me ? NSApp.windows.first { $0.title == (target.windowTitle ?? AgentTestWindow.title) }?.windowNumber : nil
+        return windowOwner(at: p, in: list, skip: skip, ownPID: me, ownTarget: own)
+    }
+
+    /// `pausesTask` for a live event, with the frontmost app and the window under the point.
+    @MainActor
+    static func pausesTask(_ input: Input, target: AgentTarget) -> Bool {
+        let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let owner = input.kind == .key ? nil : windowOwner(at: input.location, target: target)
+        return pausesTask(input.kind, frontmost: front, windowOwner: owner, target: target.pid)
+    }
+
     var onPanic: (() -> Void)?
-    /// The user pressed a key (true) or clicked/scrolled (false).
-    var onRealInput: ((_ isKey: Bool) -> Void)?
+    /// The user pressed a key, clicked or scrolled (anywhere; the listener decides if it matters).
+    var onRealInput: ((Input) -> Void)?
     /// When the user last pressed a key, clicked or scrolled (not counting Pill's own events).
     private(set) var lastRealInput: Date?
     private(set) var ownEventsSeen = 0
@@ -86,7 +142,8 @@ final class RealInputMonitor: @unchecked Sendable {
         case .panic: onPanic?()
         case .real:
             lastRealInput = Date()
-            onRealInput?(type == .keyDown)
+            let kind: Input.Kind = type == .keyDown ? .key : type == .scrollWheel ? .scroll : .click
+            onRealInput?(Input(kind: kind, location: event.location))
         case .other: break
         }
     }

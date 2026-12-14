@@ -114,6 +114,32 @@ extension AppDelegate {
         router.waitWhilePaused = { true }
         print("SELFTEST work pause ran-while-paused=\(whilePaused) ran-after=\(window.presses - held0) held-error=\(held.isError) gave-up=[\(gaveUp.text.prefix(60))]")
 
+        // 6b'. Only input into the task's app pauses: a real (untagged, zero-length) scroll over the
+        // test window does; one beside it, over whatever else is there, doesn't.
+        let testTarget = AgentTarget(pid: getpid(), windowTitle: AgentTestWindow.title)
+        let monitor = RealInputMonitor()
+        var decisions: [Bool] = []
+        monitor.onRealInput = { event in
+            MainActor.assumeIsolated { decisions.append(RealInputMonitor.pausesTask(event, target: testTarget)) }
+        }
+        let tapped = monitor.start()
+        let space = CoordinateSpace.current
+        let topLeft = space.topLeft(fromAppKit: CGPoint(x: window.frame.minX, y: window.frame.maxY))
+        let inside = CGPoint(x: topLeft.x + window.frame.width / 2, y: topLeft.y + window.frame.height / 2)
+        let beside = CGPoint(x: topLeft.x + window.frame.width + 150, y: inside.y)
+        let pointer0 = CGEvent(source: nil)?.location ?? .zero
+        for spot in [inside, beside] {
+            if let e = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: 0, wheel2: 0, wheel3: 0) {
+                e.location = spot
+                e.post(tap: .cgSessionEventTap)
+            }
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+        monitor.stop()
+        let pointer1 = CGEvent(source: nil)?.location ?? .zero
+        let keyHere = RealInputMonitor.pausesTask(.key, frontmost: getpid(), windowOwner: nil, target: getpid())
+        print("SELFTEST work takeover-where tap=\(tapped) over-task-window=\(decisions.first.map(String.init) ?? "-") beside-it=\(decisions.dropFirst().first.map(String.init) ?? "-") pointer-moved=\(hypot(pointer1.x - pointer0.x, pointer1.y - pointer0.y) > 1) key-into-task-app=\(keyHere)")
+
         // 6c. Loops and budgets: the same action three times, changing nothing, trips it; then only finish runs.
         var limits: [String] = []
         router.onLimit = { limits.append($0) }

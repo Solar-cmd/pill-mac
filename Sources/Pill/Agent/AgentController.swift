@@ -100,8 +100,14 @@ final class AgentController {
     /// How long the last stop took, from the call to the CLI having exited (self-test).
     private(set) var lastStopMs: Double?
 
-    /// You took over: actions wait until you've let go for 2.5 s in the same app.
+    /// You took over: actions wait until you've left the task's app alone for 2.5 s.
     let pause = PauseState()
+    /// The app the running task works in (for telling your input into it from input elsewhere).
+    private var taskTarget: AgentTarget?
+    /// When you last clicked, scrolled or typed into the task's app.
+    private var lastPausingInput: Date?
+    /// The last click/scroll decision, reused for a burst of scroll events at one spot.
+    private var lastDecision: (input: RealInputMonitor.Input, at: Date, pauses: Bool)?
     var onPaused: ((Bool) -> Void)?
     /// Whether the pill holds the keyboard (then your typing goes to the pill, not an app).
     var pillHasKeys: () -> Bool = { false }
@@ -177,8 +183,11 @@ final class AgentController {
         input.onPanic = { [weak self] in
             MainActor.assumeIsolated { self?.panic() }
         }
-        input.onRealInput = { [weak self] isKey in
-            MainActor.assumeIsolated { self?.realInput(isKey: isKey) }
+        taskTarget = target
+        lastPausingInput = nil
+        lastDecision = nil
+        input.onRealInput = { [weak self] event in
+            MainActor.assumeIsolated { self?.realInput(event) }
         }
         input.start()
         let session = AgentSession()
@@ -277,12 +286,15 @@ final class AgentController {
 
     // MARK: Taking over
 
-    /// A real click, scroll, or a key typed into another app (not the pill) pauses the task.
-    private func realInput(isKey: Bool) {
+    /// A real click or scroll over the task's app's windows, or a key typed while that app is in
+    /// front (not into the pill), pauses the task. Input into any other app doesn't.
+    private func realInput(_ event: RealInputMonitor.Input) {
         guard isRunning, pendingApproval == nil, pendingQuestion == nil else { return }
-        if isKey && pillHasKeys() { return }
+        if event.kind == .key && pillHasKeys() { return }
+        guard let target = router?.currentTarget() ?? taskTarget, pausing(event, target: target) else { return }
+        lastPausingInput = Date()
         guard !pause.isPaused else { return }
-        pause.set(true, app: NSWorkspace.shared.frontmostApplication?.processIdentifier)
+        pause.set(true)
         cursor.state = .waiting
         onPaused?(true)
         pauseTimer?.invalidate()
@@ -291,12 +303,24 @@ final class AgentController {
         }
     }
 
-    /// Picks up again once you've let go for 2.5 s and the same app is still in front.
+    /// `RealInputMonitor.pausesTask`, looking up the window under a click or scroll once per
+    /// burst: a trackpad scroll sends dozens of events a second at the same spot.
+    private func pausing(_ event: RealInputMonitor.Input, target: AgentTarget) -> Bool {
+        if event.kind == .scroll, let last = lastDecision, last.input.kind == .scroll,
+           hypot(last.input.location.x - event.location.x, last.input.location.y - event.location.y) < 2,
+           Date().timeIntervalSince(last.at) < 0.3 {
+            return last.pauses
+        }
+        let pauses = RealInputMonitor.pausesTask(event, target: target)
+        lastDecision = (event, Date(), pauses)
+        return pauses
+    }
+
+    /// Picks up again once you've left the task's app alone for 2.5 s.
     private func checkResume() {
         guard isRunning, pause.isPaused else { pauseTimer?.invalidate(); return }
-        let idle = input.lastRealInput.map { Date().timeIntervalSince($0) } ?? 99
-        let sameApp = NSWorkspace.shared.frontmostApplication?.processIdentifier == pause.app
-        if idle >= 2.5 && sameApp && !ToolRouter.screenLocked() && !IsSecureEventInputEnabled() {
+        let idle = lastPausingInput.map { Date().timeIntervalSince($0) } ?? 99
+        if idle >= 2.5 && !ToolRouter.screenLocked() && !IsSecureEventInputEnabled() {
             resumeFromPause()
         }
     }
@@ -398,14 +422,12 @@ final class AgentController {
 final class PauseState: @unchecked Sendable {
     private let lock = NSLock()
     private var paused = false
-    private(set) var app: pid_t?
 
     var isPaused: Bool { lock.lock(); defer { lock.unlock() }; return paused }
 
-    func set(_ on: Bool, app: pid_t? = nil) {
+    func set(_ on: Bool) {
         lock.lock()
         paused = on
-        self.app = on ? app : nil
         lock.unlock()
     }
 
