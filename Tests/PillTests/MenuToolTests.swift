@@ -139,3 +139,9 @@ private func asks(_ d: Policy.Decision, _ risk: Policy.Risk, alwaysable: Bool? =
     if case .failure = spec!.validate(["action": "open"]) {} else { Issue.record("action is list or press") }
     if case .failure = spec!.validate(["path": "Edit > Copy"]) {} else { Issue.record("action is required") }
 }
+
+@Test func workPromptPointsToTheMenuTool() {
+    for auto in [false, true] {
+        #expect(AgentMode.work.prompt(auto: auto).contains("menu press chooses one by path, usually in the background; prefer that to cmd/ctrl/option shortcuts"))
+    }
+}
