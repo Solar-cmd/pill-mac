@@ -432,8 +432,11 @@ extension ToolRouter {
         // A word at a time with pauses, and now and then a typo fixed with backspace. Typos only
         // where they can be fixed: by selecting back through Accessibility, or with real keys.
         let speed: CursorSpeed = cursor.map { c in DispatchQueue.main.sync { MainActor.assumeIsolated { c.speed } } } ?? .normal
-        let plan = TypingPlan.steps(for: text, speed: speed, allowTypos: canSelect || !canInsert,
-                                    random: { Double.random(in: 0..<1) })
+        // Code goes in at once, like a paste (without touching the clipboard); prose is typed.
+        let paste = canInsert && ((args["paste"] as? Bool) ?? TypingPlan.looksLikeCode(text))
+        if paste { note.extra["pasted"] = true }
+        let plan = paste ? [.insert(text)] : TypingPlan.steps(for: text, speed: speed, allowTypos: canSelect || !canInsert,
+                                                             random: { Double.random(in: 0..<1) })
         let typos = plan.filter { if case .backspace = $0 { true } else { false } }.count
         if typos > 0 { note.extra["typos_fixed"] = typos }
         let stopped = ToolResult.error(ToolError("the task was stopped partway through typing"))

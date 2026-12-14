@@ -236,3 +236,12 @@ private func backspaces(_ steps: [TypingStep]) -> Int {
     #expect(ModelRouting.isDenial("denied by user (hard to undo); don't retry this"))
     #expect(!ModelRouting.isDenial("no element e9 on screen; observe again"))
 }
+
+@Test func codeIsPastedAndProseIsTyped() {
+    #expect(TypingPlan.looksLikeCode("function average(xs) {\n  if (xs.length === 0) return 0;\n  return xs.reduce((a, b) => a + b, 0) / xs.length;\n}"))
+    #expect(TypingPlan.looksLikeCode("const total = items.map(i => i.price);"))
+    #expect(!TypingPlan.looksLikeCode("Milk\nEggs\nBread"))
+    #expect(!TypingPlan.looksLikeCode("Team lunch is Friday at 12:30 at Rosa's."))
+    #expect(!TypingPlan.looksLikeCode("Hi Dana,\n\nThe invoice number is INV-2291 (paid in full).\n\nThanks"))
+    #expect(!TypingPlan.looksLikeCode("Jordan Lee"))
+}

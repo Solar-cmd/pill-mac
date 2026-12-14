@@ -60,3 +60,16 @@ extension ToolRouter {
         return nil
     }
 }
+
+extension ToolRouter {
+    /// An observe of the task's window, run by Pill before Claude starts (audited like any
+    /// call). Nil if it failed or is huge (Claude then observes itself).
+    func firstLook() async -> String? {
+        guard allowed.contains("observe"), let spec = Self.allSpecs.first(where: { $0.name == "observe" }),
+              case .success(let args) = spec.validate([:]) else { return nil }
+        let r = await call(spec, arguments: args)
+        guard !r.isError, r.imageJPEG == nil else { return nil }
+        let text = r.text
+        return text.count <= 40_000 ? text : nil
+    }
+}

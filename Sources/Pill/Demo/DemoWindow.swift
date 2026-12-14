@@ -244,7 +244,7 @@ final class DemoWindow: NSWindow {
             runningAll = false; runAllStarted = nil; return
         }
         if i + 1 < screens.count {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.start(i + 1) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.start(i + 1) }
         } else {
             runningAll = false
             runAllStarted = nil

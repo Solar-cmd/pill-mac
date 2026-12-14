@@ -19,7 +19,7 @@ final class AgentRunner {
     the element list can't answer. Don't wait unless something is visibly loading. Call finish \
     as soon as the last step is done. When you already know several actions from one observe \
     (filling a form, then pressing its button), do them in one steps call instead of one call each. \
-    For a dropdown, click it with choose set to the option.
+    For a dropdown, click it with choose set to the option. For a slider, type the number into it.
     """
 
     /// Something the CLI reported, in the order it happened.

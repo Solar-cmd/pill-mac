@@ -9,6 +9,19 @@ enum TypingStep: Equatable {
 }
 
 enum TypingPlan {
+    /// Code (or similar structured text) rather than prose: several lines with code punctuation
+    /// or indentation, or one line dense with it. Such text is inserted at once, not typed.
+    static func looksLikeCode(_ text: String) -> Bool {
+        let symbols = text.filter { "{}()[];=<>".contains($0) }.count
+        let density = Double(symbols) / Double(max(1, text.count))
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        if lines.count >= 2 {
+            let indented = lines.contains { $0.hasPrefix("  ") || $0.hasPrefix("\t") }
+            return density >= 0.04 || (indented && symbols > 0)
+        }
+        return density >= 0.1 && (text.contains(";") || text.contains("{") || text.contains("=>") || text.contains("("))
+    }
+
     /// Chance that a plain word gets a typo, by speed. Fast and instant never make typos.
     static func typoChance(_ speed: CursorSpeed) -> Double {
         switch speed {

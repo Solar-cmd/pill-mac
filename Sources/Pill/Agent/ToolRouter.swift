@@ -148,10 +148,11 @@ final class ToolRouter: ToolProvider, @unchecked Sendable {
                     .init(name: "ms", kind: .integer(min: 100, max: 3000), required: false, help: "How long the pointer rests there (default 600)."),
                  ]),
         ToolSpec(mutates: true, name: "type",
-                 help: "Type text into a text field or document: the given element, or whatever has focus in the app. Inserts at the caret, replacing any selection. Refused for password fields.",
+                 help: "Type text into a text field or document: the given element, or whatever has focus in the app. Inserts at the caret, replacing any selection. On a slider or stepper, type a number to set its value. Refused for password fields.",
                  params: [
                     .init(name: "text", kind: .string(maxLength: 5000), required: true, help: "The text to type. Use \\n for new lines."),
                     .init(name: "element_id", kind: .string(maxLength: 12), required: false, help: "Field to type into, from the latest observe. Omit to use the focused field."),
+                    .init(name: "paste", kind: .boolean, required: false, help: "Insert all at once instead of typing it out. Code is pasted by default; set true for other long structured text."),
                  ]),
         ToolSpec(mutates: true, name: "key",
                  help: "Press a key or shortcut in the app, e.g. return, escape, tab, down, cmd+a, cmd+shift+s, f5. Plain keys reach the app in the background; other cmd, ctrl or option shortcuts need the app in front, so they wait until the user stops using the computer for a moment: use them only when there's no other way. Shortcuts that close or quit things need the user's approval.",
