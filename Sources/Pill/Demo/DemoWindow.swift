@@ -189,3 +189,65 @@ extension DemoWindow {
         step(0)
     }
 }
+
+extension DemoWindow {
+    /// `--demomenuprobe <file>`: opens the Country menu through Accessibility and writes how it shows up.
+    static func menuProbe(out: String) {
+        let w = DemoWindow()
+        w.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        let pid = getpid()
+        let title = DemoWindow.title
+        Thread.detachNewThread {
+            Thread.sleep(forTimeInterval: 0.8)
+            var lines: [String] = []
+            let app = AXUIElementCreateApplication(pid)
+            func a(_ e: AXUIElement, _ k: String) -> CFTypeRef? { Perception.attr(e, k) }
+            func desc(_ e: AXUIElement) -> String {
+                "\(a(e, kAXRoleAttribute) as? String ?? "?")/\(a(e, kAXSubroleAttribute) as? String ?? "") “\(a(e, kAXTitleAttribute) as? String ?? a(e, kAXDescriptionAttribute) as? String ?? "")”"
+            }
+            func dump(_ e: AXUIElement, _ d: Int) {
+                guard d < 6 else { return }
+                lines.append(String(repeating: "  ", count: d) + desc(e))
+                for c in (a(e, kAXChildrenAttribute) as? [AXUIElement]) ?? [] { dump(c, d + 1) }
+            }
+            var country: AXUIElement?
+            func find(_ e: AXUIElement, _ d: Int) {
+                guard country == nil, d < 12 else { return }
+                if a(e, kAXRoleAttribute) as? String == "AXPopUpButton", a(e, kAXDescriptionAttribute) as? String == "Country" { country = e; return }
+                for c in (a(e, kAXChildrenAttribute) as? [AXUIElement]) ?? [] { find(c, d + 1) }
+            }
+            for win in (a(app, kAXWindowsAttribute) as? [AXUIElement]) ?? [] { find(win, 0) }
+            guard let c = country else { lines.append("no Country popup"); try? lines.joined(separator: "\n").write(toFile: out, atomically: true, encoding: .utf8); exit(0) }
+            lines.append("before: popup children:"); dump(c, 1)
+            let cc = c
+            DispatchQueue.main.async { AXUIElementPerformAction(cc, kAXPressAction as CFString) }
+            Thread.sleep(forTimeInterval: 0.8)
+            let wins = (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? [])
+                .filter { ($0[kCGWindowOwnerPID as String] as? Int32) == pid }
+                .map { "layer=\($0[kCGWindowLayer as String] ?? "?") name=\($0[kCGWindowName as String] ?? "")" }
+            lines.append("on-screen windows: \(wins)")
+            lines.append("after press: popup subtree:"); dump(c, 1)
+            if let snap = try? Perception.snapshot(AgentTarget(pid: pid, windowTitle: title), maxElements: 300, query: nil) {
+                lines.append("observe lists: " + snap.elements.filter { $0.info.role == "AXMenuItem" }.map { $0.info.title ?? "" }.joined(separator: ", "))
+            }
+            var ch: CFTypeRef?
+            lines.append("children err=\(AXUIElementCopyAttributeValue(c, kAXChildrenAttribute as CFString, &ch).rawValue) count=\((ch as? [AXUIElement])?.count ?? -1)")
+            if let f = a(app, kAXFocusedUIElementAttribute) { lines.append("focused element: " + desc(f as! AXUIElement)) }
+            if let f = a(app, kAXFocusedWindowAttribute) { lines.append("focused window: " + desc(f as! AXUIElement)) }
+            lines.append("app children:")
+            for ch in (a(app, kAXChildrenAttribute) as? [AXUIElement]) ?? [] { lines.append("  " + desc(ch)) }
+            // Pick Canada through Accessibility, then read the value.
+            var picked = "no AXMenuItem Canada found"
+            for m in (a(c, kAXChildrenAttribute) as? [AXUIElement]) ?? [] {
+                for item in (a(m, kAXChildrenAttribute) as? [AXUIElement]) ?? [] where a(item, kAXTitleAttribute) as? String == "Canada" {
+                    picked = "press Canada: \(Perception.perform(item, kAXPressAction).rawValue)"
+                }
+            }
+            Thread.sleep(forTimeInterval: 0.5)
+            lines.append(picked + " · value now “\(a(c, kAXValueAttribute) as? String ?? "?")”")
+            try? lines.joined(separator: "\n").write(toFile: out, atomically: true, encoding: .utf8)
+            exit(0)
+        }
+    }
+}

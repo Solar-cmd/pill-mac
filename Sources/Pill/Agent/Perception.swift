@@ -375,3 +375,20 @@ final class ElementRegistry {
         return .success((now, entry.ref))
     }
 }
+
+extension Perception {
+    /// Whether an element is in one of Pill's own windows (the demo, the test windows).
+    static func isOwn(_ e: AXUIElement) -> Bool {
+        var pid: pid_t = 0
+        return AXUIElementGetPid(e, &pid) == .success && pid == getpid()
+    }
+
+    /// Performs an Accessibility action. In Pill's own windows it must run on the main thread:
+    /// from another thread a popup button's menu never opens. It goes asynchronously there (a
+    /// menu holds the main thread while open), so it reports success and the look after decides.
+    static func perform(_ e: AXUIElement, _ action: String) -> AXError {
+        guard isOwn(e), !Thread.isMainThread else { return AXUIElementPerformAction(e, action as CFString) }
+        DispatchQueue.main.async { _ = AXUIElementPerformAction(e, action as CFString) }
+        return .success
+    }
+}

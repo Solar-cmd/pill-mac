@@ -50,6 +50,7 @@ extension ToolRouter {
     /// action again and the app opens the menu a second time after the first one closes. So it
     /// goes from its own thread, on its own reference to the element, with a long timeout.
     private static func showMenuInBackground(_ element: AXUIElement) {
+        if Perception.isOwn(element) { _ = Perception.perform(element, kAXShowMenuAction); return }
         let ref = separateReference(to: element)
         AXUIElementSetMessagingTimeout(ref, 600)
         Thread.detachNewThread { _ = AXUIElementPerformAction(ref, kAXShowMenuAction as CFString) }

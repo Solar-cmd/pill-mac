@@ -191,7 +191,7 @@ extension ToolRouter {
             if canPress {
                 let before = lookSnapshot(t)
                 if isCancelled { return .error(ToolError("the task was stopped")) }
-                let err = AXUIElementPerformAction(el.ref, kAXPressAction as CFString)
+                let err = Perception.perform(el.ref, kAXPressAction)
                 afterPress = settledLook(t, watching: el.ref)
                 let changed = Self.changes(before, afterPress)
                 // Apps often report a failure for a press that worked (Pill's own windows always

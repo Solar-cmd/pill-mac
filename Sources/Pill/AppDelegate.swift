@@ -128,6 +128,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         doubleShift.onTrigger = { [weak self] in self?.toggle() }
         doubleShift.start()
 
+        if let i = CommandLine.arguments.firstIndex(of: "--demomenuprobe"), i + 1 < CommandLine.arguments.count {
+            MainActor.assumeIsolated { DemoWindow.menuProbe(out: CommandLine.arguments[i + 1]) }
+            return
+        }
         if let i = CommandLine.arguments.firstIndex(of: "--demoprobe"), i + 1 < CommandLine.arguments.count {
             MainActor.assumeIsolated { DemoWindow.probe(out: CommandLine.arguments[i + 1]) }
             return
