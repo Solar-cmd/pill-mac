@@ -9,7 +9,6 @@ extension AppState {
         return [
             .init(name: "screen", args: "question", help: "ask about your screen"),
             .init(name: "work", args: "task or question", help: "Claude shows you, or does it on screen"),
-            .init(name: "hands-free", args: "", help: "auto mode: /work without asking" + mark(Settings.handsFree)),
             .init(name: "stop", args: "", help: "stop what Claude is doing"),
             .init(name: "resume", args: "", help: "continue the last unfinished task"),
             .init(name: "long", args: "question", help: "a detailed answer"),
@@ -26,6 +25,7 @@ extension AppState {
             .init(name: "hide", args: "", help: "hide from screen sharing" + mark(Settings.hideFromCapture)),
             .init(name: "top", args: "", help: "stay above everything" + mark(Settings.aboveEverything)),
             .init(name: "cursor", args: "", help: "Claude's cursor in screen sharing" + mark(Settings.cursorInCapture)),
+            .init(name: "hands-free", args: "", help: "auto mode: /work without asking" + mark(Settings.handsFree)),
             .init(name: "allow", args: "", help: "actions you always allow · \(AllowRules.all.count)"),
             .init(name: "grant", args: "", help: "permissions Claude needs"),
             .init(name: "log", args: "", help: "what Claude did last task"),
@@ -170,7 +170,9 @@ extension AppState {
                     let tool = l["tool"] as? String ?? "?"
                     let target = (l["target"] as? String).flatMap { $0.isEmpty ? nil : " · " + $0 } ?? ""
                     let who = l["approver"] as? String ?? ""
-                    let decided = ["user", "user-always"].contains(who) ? " · you allowed" : (l["decision"] as? String == "deny" ? " · blocked" : "")
+                    let decided = ["user", "user-always"].contains(who) ? " · you allowed"
+                        : who == "auto" ? " · auto-allowed"
+                        : (l["decision"] as? String == "deny" ? " · blocked" : "")
                     let result = l["result"] as? String ?? ""
                     return "\(l["step"] ?? "?"). \(tool)\(target)\(decided)" + (result == "ok" ? "" : " — " + result.prefix(80))
                 }.joined(separator: "\n") + "\n\nFull log: ~/Library/Application Support/Pill/audit.jsonl · /log clear"
@@ -188,7 +190,10 @@ extension AppState {
             onSettingsChanged?()
             answer = v ? "Staying above everything (screen-saver level)." : "Floating above normal windows only."
         case "hands-free":
-            let v = onOff(Settings.handsFree) ?? !Settings.handsFree
+            guard let v = onOff(Settings.handsFree) else {   // unknown argument: say where it stands, change nothing
+                answer = "Auto mode is \(Settings.handsFree ? "on" : "off"). /hands-free on or /hands-free off changes it."
+                return
+            }
             Settings.handsFree = v
             answer = v ? "Auto mode is on. /work won't ask before actions (it still never touches passwords, Terminal or security settings). Esc stops a task." : "Auto mode is off. /work asks before actions again."
         case "login":

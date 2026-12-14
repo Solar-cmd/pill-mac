@@ -120,6 +120,25 @@ extension AppDelegate {
                             print("SELFTEST defaultable=\(self.state.defaultableCommand ?? "-")")
                             _ = self.state.saveAsDefault()
                             print("SELFTEST shift-enter saved=\(Settings.model) msg=\(self.state.answer) input='\(self.state.input)'")
+                            // /hands-free on|off keeps its argument through Enter. Restores the saved value.
+                            let hadHandsFree = UserDefaults.standard.object(forKey: "handsFree") != nil
+                            let savedHandsFree = Settings.handsFree
+                            Settings.handsFree = false
+                            self.state.reset()
+                            self.state.input = "/hands-free off"
+                            self.state.submitOrComplete()
+                            let offWhileOff = Settings.handsFree
+                            self.state.reset()
+                            self.state.input = "/hands-free on"
+                            self.state.submitOrComplete()
+                            let on = Settings.handsFree
+                            self.state.reset()
+                            self.state.input = "/hands-free maybe"
+                            self.state.submitOrComplete()
+                            let unknownKept = Settings.handsFree
+                            print("SELFTEST handsfree off-while-off=\(offWhileOff) on=\(on) unknown-arg-kept=\(unknownKept) msg=\(self.state.answer)")
+                            if hadHandsFree { Settings.handsFree = savedHandsFree }
+                            else { UserDefaults.standard.removeObject(forKey: "handsFree") }
                             exit(0)
                         }
                     }

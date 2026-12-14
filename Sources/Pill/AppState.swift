@@ -96,7 +96,7 @@ final class AppState: ObservableObject {
     /// the view asks for it several times per update.
     var commandHints: [SlashCommand] {
         guard hintsOpen else { return [] }
-        let key = "\(input)|\(selectionAtOpen != nil)|\(model)|\(backend)|\(Settings.hideFromCapture)|\(Settings.aboveEverything)|\(LoginItem.isOn)"
+        let key = "\(input)|\(selectionAtOpen != nil)|\(model)|\(backend)|\(Settings.hideFromCapture)|\(Settings.aboveEverything)|\(Settings.cursorInCapture)|\(Settings.handsFree)|\(LoginItem.isOn)"
         if key == hintsKey { return hintsCache }
         let typed = input.dropFirst().split(separator: " ", maxSplits: 1).first.map { $0.lowercased() } ?? ""
         hintsCache = commands.filter { typed.isEmpty || $0.name.hasPrefix(typed) }
@@ -158,6 +158,10 @@ final class AppState: ObservableObject {
         guard chip == nil, let c = selectedHint else { submit(); return }
         let typed = input.trimmingCharacters(in: .whitespaces)
         if commands.contains(where: { typed == "/\($0.name)" }) && c.args.isEmpty {
+            submit(); return
+        }
+        // "/hands-free off", "/top on": a whole command name, a space, then its argument. Keep it as typed.
+        if commands.contains(where: { typed.lowercased().hasPrefix("/\($0.name) ") }) {
             submit(); return
         }
         if c.args.isEmpty {
