@@ -110,10 +110,10 @@ private func isDeny(_ d: Policy.Decision) -> Bool { if case .deny = d { true } e
     let requests = [req(.click, label: "Delete"), req(.pointerClick), req(.appQuit), req(.key, combo: "cmd+q"),
                     req(.appActivate), req(.click, label: "Bold")]
     for r in requests {
-        guard case .ask(let reason, _, _) = Policy.evaluate(r, ctx(approved: [])) else {
+        guard case .ask(let reason, let risk, _) = Policy.evaluate(r, ctx(approved: [])) else {
             Issue.record("\(r.kind) should ask when auto is off"); continue
         }
-        #expect(Policy.evaluate(r, ctx(approved: [], auto: true)) == .autoAllow(reason: reason), "\(r.kind)")
+        #expect(Policy.evaluate(r, ctx(approved: [], auto: true)) == .autoAllow(reason: reason, risk: risk), "\(r.kind)")
     }
 }
 
@@ -127,4 +127,27 @@ private func isDeny(_ d: Policy.Decision) -> Bool { if case .deny = d { true } e
 
 @Test func autoKeepsPlainAllow() {
     #expect(Policy.evaluate(req(.scroll), ctx(auto: true)) == .allow)
+}
+
+@Test func autoAllowCarriesTheAsksRisk() {
+    #expect(Policy.evaluate(req(.pointerClick), ctx(auto: true)) == .autoAllow(reason: "this will bring TextEdit forward and move your pointer, then put it back", risk: .high))
+    #expect(Policy.evaluate(req(.click, label: "Bold"), ctx(approved: [], auto: true)) == .autoAllow(reason: "first action in TextEdit this task", risk: .medium))
+}
+
+@Test func forceQuitIsDeniedInEveryMode() {
+    for auto in [false, true] {
+        #expect(isDeny(Policy.evaluate(req(.key, combo: "cmd+option+escape"), ctx(auto: auto))), "auto=\(auto)")
+        #expect(isDeny(Policy.evaluate(req(.key, combo: "Option+Command+Escape"), ctx(rules: [req(.key, combo: "cmd+option+escape").ruleKey], auto: auto))))
+    }
+}
+
+@Test func logoutAndLockAskInAskModeAndAreDeniedInAuto() {
+    for combo in ["cmd+shift+q", "cmd+option+shift+q", "cmd+ctrl+q"] {
+        #expect(isAsk(Policy.evaluate(req(.key, combo: combo), ctx()), risk: .high, alwaysable: false), "\(combo)")
+        guard case .deny(let why) = Policy.evaluate(req(.key, combo: combo), ctx(auto: true)) else {
+            Issue.record("\(combo) should be denied in auto mode"); continue
+        }
+        #expect(why == "Pill never logs you out or locks the screen in auto mode")
+    }
+    #expect(Policy.riskyCombos["cmd+option+shift+q"]?.0 == "logs you out immediately")
 }

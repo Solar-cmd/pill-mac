@@ -66,9 +66,11 @@ extension ToolRouter {
             note.decision = "allow"
             note.approver = rules.contains(r.ruleKey) || rules.contains(r.appRuleKey) ? "rule" : "policy"
             return nil
-        case .autoAllow:
+        case .autoAllow(let reason, let risk):
             note.decision = "auto"
             note.approver = "auto"
+            note.risk = risk.rawValue
+            note.extra["auto_reason"] = reason
             approvedApps.insert(r.bundleID)
             return nil
         case .deny(let why):

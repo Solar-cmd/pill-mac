@@ -18,8 +18,8 @@ enum Policy {
         /// Needs the user. `alwaysable`: the user may allow this kind of action here from now on.
         case ask(reason: String, risk: Risk, alwaysable: Bool)
         case deny(String)
-        /// Auto mode skipped a prompt that would have been `.ask(reason:)`. Logged, never shown.
-        case autoAllow(reason: String)
+        /// Auto mode skipped a prompt that would have been `.ask(reason:risk:)`. Logged, never shown.
+        case autoAllow(reason: String, risk: Risk)
     }
 
     /// The element an action is aimed at, as Accessibility describes it.
@@ -94,16 +94,20 @@ enum Policy {
         "cmd+delete": ("moves items to the Trash", .high),
         "cmd+shift+delete": ("empties the Trash", .high),
         "cmd+option+shift+delete": ("empties the Trash", .high),
-        "cmd+option+escape": ("opens Force Quit", .high),
         "cmd+shift+q": ("logs you out", .high),
+        "cmd+option+shift+q": ("logs you out immediately", .high),
         "cmd+ctrl+q": ("locks the screen", .high),
     ]
+    /// Never, in any mode (Force Quit).
+    static let forbiddenCombos: Set<String> = ["cmd+option+escape"]
+    /// Log out / lock: high-risk asks normally, refused outright in auto mode.
+    static let sessionCombos: Set<String> = ["cmd+shift+q", "cmd+option+shift+q", "cmd+ctrl+q"]
 
     // MARK: Evaluate
 
     static func evaluate(_ r: Request, _ c: Context) -> Decision {
         let d = baseDecision(r, c)
-        if c.auto, case .ask(let reason, _, _) = d { return .autoAllow(reason: reason) }
+        if c.auto, case .ask(let reason, let risk, _) = d { return .autoAllow(reason: reason, risk: risk) }
         return d
     }
 
@@ -137,6 +141,12 @@ enum Policy {
         if r.kind == .appQuit { return .ask(reason: "quits \(r.appName)", risk: .high, alwaysable: false) }
         if r.kind == .click, isDestructive(el) {
             return .ask(reason: "“\(label)” may be hard to undo", risk: .high, alwaysable: false)
+        }
+        if r.kind == .key, let combo = r.combo.map(normalize), forbiddenCombos.contains(combo) {
+            return .deny("Pill never opens Force Quit")
+        }
+        if r.kind == .key, c.auto, let combo = r.combo.map(normalize), sessionCombos.contains(combo) {
+            return .deny("Pill never logs you out or locks the screen in auto mode")
         }
         if r.kind == .key, let combo = r.combo.map(normalize), let (what, risk) = riskyCombos[combo] {
             if risk == .medium, c.rules.contains(r.ruleKey) { return .allow }
