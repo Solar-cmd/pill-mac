@@ -170,7 +170,14 @@ enum MenuBar {
 // MARK: The tool
 
 extension ToolRouter {
-    static let menuHelp = "The app's menu bar commands. action \"list\" lists them as “Menu > Item (shortcut)”, with [disabled] and ✓ marks; give filter to list only paths containing it. action \"press\" chooses one by path, e.g. \"Tabs > Next Tab\" (titles as listed, any case; a unique part of the last title is enough). Pressing works in the background without the pointer or the screen, so prefer it to cmd shortcuts. Items act on your window; one that's disabled can't be pressed. Returns what changed."
+    static let menuHelp = "The app's menu bar commands. action \"list\" lists them as “Menu > Item (shortcut)”, with [disabled] and ✓ marks; give filter to list only paths containing it. action \"press\" chooses one by path, e.g. \"Tabs > Next Tab\" (titles as listed, any case; a unique part of the last title is enough). It acts on your window. Pressing an enabled item while your window is the app's active one works in the background without the pointer, so prefer it to cmd shortcuts. Otherwise (and for a [disabled] item: apps often mark menu items disabled while in the background) it waits for a moment to bring your window forward and open the menu, then presses the item if it's enabled for your window. Returns what changed."
+
+    static let staleMenuNote = "the app is in the background, so [disabled] marks and toggling titles (Show/Hide …) may be out of date; pressing a [disabled] item brings your window forward and opens its menu first, then presses it if it's enabled for your window"
+
+    /// Whether the app's menus show their current state: only while it's the app in front.
+    static func menusCurrent(_ t: AgentTarget) -> Bool {
+        NSWorkspace.shared.frontmostApplication?.processIdentifier == t.pid
+    }
 
     /// The app's menu commands, minus its open windows' titles in its Window menu (they may be the user's).
     private func menuItems(_ t: AgentTarget) -> [(item: MenuBar.Item, ref: AXUIElement)] {
@@ -189,8 +196,11 @@ extension ToolRouter {
             let shown = MenuBar.filtered(all.map(\.item), args["filter"] as? String)
             let lines = shown.prefix(300).map(\.line)
             var out: [String: Any] = ["app": name, "items": Array(lines)]
-            if shown.count > lines.count { out["truncated"] = true; out["note"] = "give filter to see the rest" }
-            if shown.isEmpty { out["note"] = "nothing matches the filter" }
+            var notes: [String] = []
+            if shown.count > lines.count { out["truncated"] = true; notes.append("give filter to see the rest") }
+            if shown.isEmpty { notes.append("nothing matches the filter") }
+            if !Self.menusCurrent(t) { notes.append(Self.staleMenuNote) }
+            if !notes.isEmpty { out["note"] = notes.joined(separator: "; ") }
             return .json(out)
         }
         guard let path = (args["path"] as? String).flatMap({ MenuBar.parts($0).isEmpty ? nil : $0 }) else {
@@ -208,8 +218,6 @@ extension ToolRouter {
         }
         let item = found.item
         let shown = item.path.joined(separator: " > ")
-        guard item.enabled else { return .error(ToolError("“\(shown)” is disabled right now")) }
-
         let requests = Policy.menuRequests(title: item.title, shortcut: item.shortcut, bundleID: app.bundleIdentifier ?? "",
                                            appName: name, windowTitle: registry.windowTitle)
         guard let req = Policy.strictest(requests, policyContext()) else { return .error(ToolError("nothing to press")) }
@@ -219,7 +227,7 @@ extension ToolRouter {
 
         // A menu command acts on the app's key window: in the background only while that's the
         // task's window (or a popup over it). Otherwise its window comes forward first, like a shortcut.
-        if keysReach(t) {
+        if item.enabled, keysReach(t) {
             note.extra["method"] = "AXPress"
             return pressMenu(found.ref, shown: shown, target: t)
         }
@@ -227,7 +235,7 @@ extension ToolRouter {
             let fr = Policy.Request(kind: .appActivate, bundleID: req.bundleID, appName: name, windowTitle: req.windowTitle)
             if let e = gate(fr, action: "bring \(name) forward to choose “\(shown)”", note: note) { return .error(e) }
         }
-        return borrowScreen(t, note: note, focusWindow: true) { interrupted in
+        return borrowScreen(t, note: note, focusWindow: popup(in: t) == nil) { interrupted in
             guard keysReach(t) else {
                 return .error(ToolError("your window in \(name) couldn't be brought to the front, so “\(shown)” wasn't chosen"))
             }
@@ -235,8 +243,59 @@ extension ToolRouter {
                 return .error(isCancelled ? ToolError("the task was stopped") : Self.interrupted("“\(shown)” (not chosen)"))
             }
             note.extra["method"] = "AXPress-window"
-            return pressMenu(found.ref, shown: shown, target: t)
+            // Apps update a menu's items when it opens (or for a shortcut), not when they come
+            // forward or are read through Accessibility, so [disabled] may be stale: open the
+            // item's menu, wait for it to be enabled for the window now in front, then press it.
+            note.extra["menus_opened"] = Self.openMenus(above: found.ref)
+            let deadline = Date().addingTimeInterval(0.6)
+            while (Perception.attr(found.ref, kAXEnabledAttribute) as? Bool) != true && Date() < deadline {
+                Thread.sleep(forTimeInterval: 0.03)
+            }
+            guard (Perception.attr(found.ref, kAXEnabledAttribute) as? Bool) == true else {
+                Self.closeMenus(above: found.ref)
+                return .error(ToolError("“\(shown)” is disabled for your window right now"))
+            }
+            if isCancelled { Self.closeMenus(above: found.ref); return .error(ToolError("the task was stopped")) }
+            var result = pressMenu(found.ref, shown: shown, target: t)
+            result.object?["method"] = "AXPress (your window brought forward)"
+            return result
         }
+    }
+
+    /// Opens the menus an item is in, from the menu bar down (each press from its own thread, as
+    /// opening a menu may not answer until it closes). Returns how many it asked to open.
+    static func openMenus(above item: AXUIElement) -> Int {
+        var chain: [AXUIElement] = []
+        var el = item
+        while let parent = Perception.attr(el, kAXParentAttribute), CFGetTypeID(parent) == AXUIElementGetTypeID(), chain.count < 6 {
+            let p = parent as! AXUIElement
+            let role = Perception.attr(p, kAXRoleAttribute) as? String
+            if role == "AXMenuBar" { break }
+            if role == "AXMenuBarItem" || role == "AXMenuItem" { chain.insert(p, at: 0) }
+            el = p
+        }
+        for opener in chain {
+            Thread.detachNewThread {
+                AXUIElementSetMessagingTimeout(opener, 600)
+                _ = AXUIElementPerformAction(opener, kAXPressAction as CFString)
+            }
+            Thread.sleep(forTimeInterval: 0.12)
+        }
+        return chain.count
+    }
+
+    /// Closes the menus `openMenus` opened, innermost first.
+    static func closeMenus(above item: AXUIElement) {
+        var menus: [AXUIElement] = []
+        var el = item
+        while let parent = Perception.attr(el, kAXParentAttribute), CFGetTypeID(parent) == AXUIElementGetTypeID(), menus.count < 6 {
+            let p = parent as! AXUIElement
+            let role = Perception.attr(p, kAXRoleAttribute) as? String
+            if role == "AXMenuBar" { break }
+            if role == "AXMenu" { menus.append(p) }
+            el = p
+        }
+        for m in menus { AXUIElementPerformAction(m, kAXCancelAction as CFString) }
     }
 
     /// Presses a menu item and reports what changed. The press goes from its own thread on its own
@@ -252,11 +311,10 @@ extension ToolRouter {
             done.signal()
         }
         let answered = done.wait(timeout: .now() + 1.0) == .success
-        _ = Self.settled(t)
-        let changed = Self.changes(before, lookSnapshot(t))
+        let changed = Self.changes(before, settledLook(t))
         var out: [String: Any] = ["chose": shown, "method": "AXPress", "changed": changed]
         if answered, box.value != .success, changed["any"] as? Bool != true {
-            out["note"] = "the app reported an error and nothing visible changed; it may not have done it"
+            out["note"] = "the app refused it or nothing visible changed; it may be disabled for your window right now"
         } else if !answered {
             out["note"] = "the app is still busy with it (perhaps a dialog it opened); observe to see"
         }
