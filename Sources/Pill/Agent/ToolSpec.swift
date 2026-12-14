@@ -6,7 +6,8 @@ struct ToolSpec {
     /// One argument. Validation is strict: wrong types, out-of-range values and unknown
     /// arguments are refused before a tool runs.
     struct Param {
-        enum Kind { case string(maxLength: Int), integer(min: Int, max: Int), boolean, choice([String]) }
+        /// `list`: an array of distinct values from a fixed set, e.g. modifier keys.
+        enum Kind { case string(maxLength: Int), integer(min: Int, max: Int), boolean, choice([String]), list([String]) }
         let name: String
         let kind: Kind
         let required: Bool
@@ -29,6 +30,9 @@ struct ToolSpec {
             case .integer(let lo, let hi): s["type"] = "integer"; s["minimum"] = lo; s["maximum"] = hi
             case .boolean: s["type"] = "boolean"
             case .choice(let values): s["type"] = "string"; s["enum"] = values
+            case .list(let values):
+                s["type"] = "array"; s["items"] = ["type": "string", "enum": values]; s["uniqueItems"] = true
+                s["maxItems"] = values.count
             }
             props[p.name] = s
         }
@@ -76,6 +80,16 @@ struct ToolSpec {
                     return .failure(ToolError("'\(p.name)' must be one of: \(values.joined(separator: ", "))"))
                 }
                 out[p.name] = s
+            case .list(let values):
+                guard let a = v as? [Any], a.allSatisfy({ $0 is String }) else {
+                    return .failure(ToolError("'\(p.name)' must be a list of: \(values.joined(separator: ", "))"))
+                }
+                let items = a.map { $0 as! String }
+                if let bad = items.first(where: { !values.contains($0) }) {
+                    return .failure(ToolError("'\(p.name)' can't contain “\(bad)”; use: \(values.joined(separator: ", "))"))
+                }
+                guard Set(items).count == items.count else { return .failure(ToolError("'\(p.name)' lists something twice")) }
+                out[p.name] = items
             }
         }
         return .success(out)

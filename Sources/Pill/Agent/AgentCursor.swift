@@ -61,8 +61,9 @@ final class AgentCursor {
 
     // MARK: Moving
 
-    /// Glides to a global top-left point. Returns when it arrives.
-    func move(to target: CGPoint, speed: CursorSpeed? = nil) async {
+    /// Glides to a global top-left point. Returns when it arrives. `duration`: take exactly this
+    /// long (a drag, keeping pace with the real pointer) instead of the speed's usual time.
+    func move(to target: CGPoint, speed: CursorSpeed? = nil, duration: TimeInterval? = nil) async {
         cancelHide()
         let space = CoordinateSpace.current
         ensureOverlays()
@@ -83,7 +84,7 @@ final class AgentCursor {
             await overlays[destScreen].fade(in: true, duration: 0.1)
             return
         }
-        let total = CursorMotion.duration(distance: hypot(dest.x - from.x, dest.y - from.y), speed: speed)
+        let total = duration ?? CursorMotion.duration(distance: hypot(dest.x - from.x, dest.y - from.y), speed: speed)
         if destScreen == screenIndex {
             await overlays[screenIndex].glide(from: from, to: dest, duration: total, space: space)
         } else {

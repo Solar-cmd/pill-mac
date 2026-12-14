@@ -321,6 +321,20 @@ final class ElementRegistry {
         return ids
     }
 
+    /// Adds elements outside the observed window (an open context menu's items) under IDs
+    /// `prefix`1, `prefix`2 … that work like any others until the next observe.
+    func add(_ more: [(info: ElementInfo, ref: AXUIElement)], prefix: String) -> [String] {
+        lock.lock(); defer { lock.unlock() }
+        entries = entries.filter { !$0.key.hasPrefix(prefix) }
+        var ids: [String] = []
+        for (i, e) in more.enumerated() {
+            let id = "\(prefix)\(i + 1)"
+            entries[id] = e
+            ids.append(id)
+        }
+        return ids
+    }
+
     func resolve(_ id: String) -> Result<(info: ElementInfo, ref: AXUIElement), ToolError> {
         lock.lock()
         let entry = entries[id]

@@ -49,7 +49,9 @@ extension ToolRouter {
     /// Stop), so it stops before its next event. Called after the policy gate.
     /// `t` nil: nothing to bring forward (the step opens an app itself); `actingIn` then names
     /// the app the step ended up in, so the front is given back only if it was another one.
-    func borrowScreen(_ t: AgentTarget?, note: CallNote, actingIn: () -> pid_t? = { nil },
+    /// `keepFront` (asked after `body`): leave the target in front, e.g. while a context menu it
+    /// opened is showing (giving the front back would close it).
+    func borrowScreen(_ t: AgentTarget?, note: CallNote, actingIn: () -> pid_t? = { nil }, keepFront: () -> Bool = { false },
                       _ body: (_ interrupted: () -> Bool) -> ToolResult) -> ToolResult {
         let waitStarted = Date()
         let outcome = ScreenWait.wait(idleNeeded: screenIdleNeeded, limit: screenWaitLimit,
@@ -71,7 +73,9 @@ extension ToolRouter {
             isCancelled || (lastRealInput().map { $0 > borrowed } ?? false)
         }
         let result = body(interrupted)
-        if let previous, previous.processIdentifier != (t?.pid ?? actingIn()), !previous.isTerminated {
+        if keepFront() {
+            note.extra["front_kept"] = true
+        } else if let previous, previous.processIdentifier != (t?.pid ?? actingIn()), !previous.isTerminated {
             giveFrontBack(to: previous)
         }
         return result

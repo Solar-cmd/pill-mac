@@ -132,14 +132,21 @@ extension ToolRouter {
     // MARK: click
 
     func click(_ args: [String: Any], _ note: CallNote) -> ToolResult {
-        let count = args["count"] as? Int ?? 1
+        let style: ClickStyle
+        switch Self.clickStyle(args) {
+        case .failure(let e): return .error(e)
+        case .success(let s): style = s
+        }
+        let count = style.count
+        // A plain click's approval reads as it always did ("click at …", even for a double click).
+        let verb = style.isPlain ? "click" : style.verb
         switch Self.aim(args, wantsRect: false) {
         case .failure(let e): return .error(e)
         case .success(.point(let p)):
             guard let t = currentTarget(), let app = t.app else { return .error(ToolError("no app to click in")) }
             let req = Policy.Request(kind: .pointerClick, bundleID: app.bundleIdentifier ?? "", appName: app.localizedName ?? "the app")
-            if let e = gate(req, action: "click at \(Int(p.x)), \(Int(p.y)) with your pointer", note: note) { return .error(e) }
-            return pointerClick(at: p, count: count, target: t, note: note)
+            if let e = gate(req, action: "\(verb) at \(Int(p.x)), \(Int(p.y)) with your pointer", note: note) { return .error(e) }
+            return pointerClick(at: p, style: style, target: t, note: note)
         case .success(.element(let id)):
             guard let t = registry.target, let app = t.app else { return .error(ToolError("observe first")) }
             let el: (info: ElementInfo, ref: AXUIElement)
@@ -150,6 +157,17 @@ extension ToolRouter {
             guard el.info.enabled else { return .error(ToolError("element \(id) is disabled")) }
             let facts = Self.facts(el.info)
             let name = app.localizedName ?? "the app"
+            let shown = facts.label.isEmpty ? id : facts.label
+            if style.button == .right, style.modifiers.isEmpty {
+                return rightClick(id, el, facts: facts, target: t, app: app, note: note)
+            }
+            if !style.isPlain {
+                // Keys held or a long press: only a real pointer can do that. One high-risk ask.
+                let pr = Policy.Request(kind: .pointerClick, bundleID: app.bundleIdentifier ?? "", appName: name,
+                                        windowTitle: registry.windowTitle, element: facts)
+                if let e = gate(pr, action: "\(verb) “\(shown)” with your pointer", note: note) { return .error(e) }
+                return pointerClick(at: CGPoint(x: el.info.frame.midX, y: el.info.frame.midY), style: style, target: t, note: note)
+            }
             let req = Policy.Request(kind: .click, bundleID: app.bundleIdentifier ?? "", appName: name,
                                      windowTitle: registry.windowTitle, element: facts)
             if let e = gate(req, action: "click “\(facts.label.isEmpty ? id : facts.label)”", note: note) { return .error(e) }
@@ -180,7 +198,7 @@ extension ToolRouter {
             }
             // Reuse it only if the policy answered at once: while an approval waits, the window can change.
             let fresh = Date().timeIntervalSince(asked) < 0.25 ? afterPress : nil
-            return pointerClick(at: center, count: count, target: t, note: note, before: fresh)
+            return pointerClick(at: center, style: style, target: t, note: note, before: fresh)
         case .success(.rect): return .error(ToolError("give element_id, or x and y"))
         }
     }
@@ -188,34 +206,52 @@ extension ToolRouter {
     /// A real click, which needs the screen: borrows it (`borrowScreen`: waits for the user to be
     /// idle, brings the app forward, gives the front back after), clicks with tagged events, and
     /// puts the pointer back where it was. Only after the policy gate. `before` is a snapshot
-    /// just taken (by a press that did nothing); without one it takes its own.
-    private func pointerClick(at p: CGPoint, count: Int, target t: AgentTarget, note: CallNote,
-                              before known: Perception.Snapshot? = nil) -> ToolResult {
+    /// just taken (by a press that did nothing); without one it takes its own. `style` adds the
+    /// right button, held keys (as the events' flags) or a long press; a plain style clicks
+    /// exactly as before.
+    func pointerClick(at p: CGPoint, style: ClickStyle, target t: AgentTarget, note: CallNote,
+                      before known: Perception.Snapshot? = nil) -> ToolResult {
         guard t.app != nil else { return .error(ToolError("the app is no longer running")) }
         note.extra["method"] = "pointer"
+        let count = style.count
         let before = known ?? (try? Perception.snapshot(t, maxElements: 300))
-        return borrowScreen(t, note: note) { interrupted in
+        var menuOpen = false
+        return borrowScreen(t, note: note, keepFront: { menuOpen }) { interrupted in
             if isCancelled { return .error(ToolError("the task was stopped")) }
             // Only ever click the app that was approved: if another window covers that spot, don't.
             guard Self.windowOwner(at: p) == t.pid else {
                 return .error(ToolError("another window covers that spot, so Pill didn't click; observe again"))
             }
-            showAction(at: p)
+            if let label = style.label { showLabeled(label, at: p) } else { showAction(at: p) }
             if interrupted() { return .error(isCancelled ? ToolError("the task was stopped") : Self.interrupted("the click")) }
             let home = CGEvent(source: nil)?.location ?? p
             let src = CGEventSource(stateID: .privateState)
+            let right = style.button == .right
+            let flags = style.flags
             func post(_ type: CGEventType, _ at: CGPoint, clicks: Int = 1) {
-                guard let e = CGEvent(mouseEventSource: src, mouseType: type, mouseCursorPosition: at, mouseButton: .left) else { return }
+                guard let e = CGEvent(mouseEventSource: src, mouseType: type, mouseCursorPosition: at, mouseButton: right ? .right : .left) else { return }
                 e.setIntegerValueField(.mouseEventClickState, value: Int64(clicks))
+                if !flags.isEmpty { e.flags = flags }
                 PillEvent.tagged(e).post(tap: .cghidEventTap)
             }
             post(.mouseMoved, p)
             Thread.sleep(forTimeInterval: 0.03)
             var clicked = 0
+            var held = 0
             for n in 1...count {
                 if interrupted() { break }      // the user or Stop: no further clicks
-                post(.leftMouseDown, p, clicks: n)
-                post(.leftMouseUp, p, clicks: n)
+                post(right ? .rightMouseDown : .leftMouseDown, p, clicks: n)
+                if style.holdMs > 0 {
+                    // Hold, but let go at once if the user moves or Stop: the release always comes.
+                    // A few ms over, so the app measures at least hold_ms despite event jitter.
+                    let start = Date()
+                    let until = Double(style.holdMs + 15) / 1000
+                    while Date().timeIntervalSince(start) < until, !interrupted() {
+                        Thread.sleep(forTimeInterval: min(0.02, max(0.001, until - Date().timeIntervalSince(start))))
+                    }
+                    held = Int(Date().timeIntervalSince(start) * 1000)
+                }
+                post(right ? .rightMouseUp : .leftMouseUp, p, clicks: n)
                 clicked += 1
                 Thread.sleep(forTimeInterval: 0.04)
             }
@@ -228,8 +264,23 @@ extension ToolRouter {
                 if isCancelled { return .error(ToolError("the task was stopped")) }
                 return .error(Self.interrupted(clicked == 0 ? "the click" : "the double click (after \(clicked) of \(count) clicks)"))
             }
-            let changed = Self.changes(before, Self.settled(t))
-            return .json(["clicked": [Int(p.x), Int(p.y)], "method": "pointer", "pointer_restored": restored, "changed": changed])
+            if style.holdMs > 0, held < style.holdMs {
+                if isCancelled { return .error(ToolError("the task was stopped")) }
+                return .error(Self.interrupted("the press and hold (released after \(held) of \(style.holdMs) ms)"))
+            }
+            var out: [String: Any] = ["clicked": [Int(p.x), Int(p.y)], "method": "pointer", "pointer_restored": restored]
+            if right {
+                // A context menu: list its items (with IDs to click) and leave it open.
+                let items = waitForMenu(pid: t.pid, near: nil, at: p)
+                if !items.isEmpty { menuOpen = true; out["menu"] = items; out["note"] = Self.menuNote }
+            }
+            if !style.isPlain {
+                out["button"] = style.button.rawValue
+                if !style.modifiers.isEmpty { out["modifiers"] = style.modifiers }
+                if style.holdMs > 0 { out["held_ms"] = held }
+            }
+            out["changed"] = Self.changes(before, Self.settled(t))
+            return .json(out)
         }
     }
 

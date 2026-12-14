@@ -13,7 +13,7 @@ final class ToolRouter: ToolProvider, @unchecked Sendable {
     /// Phase 0's bridge test: observe, one verified click, finish.
     static let clickTestTools: Set<String> = ["observe", "click", "finish"]
     /// `/work`: pointing plus actions, every one of them through `Policy`.
-    static let workTools: Set<String> = pointTools.union(["click", "type", "key", "scroll", "app", "ask"])
+    static let workTools: Set<String> = pointTools.union(["click", "drag", "hover", "type", "key", "scroll", "app", "ask"])
 
     var allowed = ToolRouter.pointTools
     /// What the policy treats this task as. Point mode can't act even if a tool slips through.
@@ -82,7 +82,9 @@ final class ToolRouter: ToolProvider, @unchecked Sendable {
 
     /// Auto-mode help for the tools whose ask-mode help mentions approval; the rest are unchanged.
     static let autoHelp: [String: String] = [
-        "click": "Click an element from the latest observe (pressed through Accessibility in the background, so the user's pointer doesn't move and they can keep working). Give x and y only as a last resort, when there's no element even with observe's query; that waits until the user stops using the computer for a moment, moves their pointer, then puts it back. Returns what changed.",
+        "click": "Click an element from the latest observe (pressed through Accessibility in the background, so the user's pointer doesn't move and they can keep working). Give x and y only as a last resort, when there's no element even with observe's query; that waits until the user stops using the computer for a moment, moves their pointer, then puts it back. " + clickExtrasHelp,
+        "drag": dragHelp + " It runs straight away, like a pointer click; dropping on the Trash deletes things, so do that only when the task says to.",
+        "hover": hoverHelp + " It runs straight away, like a pointer click.",
         "key": "Press a key or shortcut in the app, e.g. return, escape, tab, down, cmd+a, cmd+shift+s, f5. Plain keys reach the app in the background; other cmd, ctrl or option shortcuts need the app in front, so they wait until the user stops using the computer for a moment: use them only when there's no other way. Shortcuts that close or quit things run straight away, so use them only when the task needs them.",
         "app": "Open, bring forward, hide or quit an app. Later tools act in that app. These run straight away.",
     ]
@@ -91,6 +93,11 @@ final class ToolRouter: ToolProvider, @unchecked Sendable {
         guard let help = autoHelp[spec.name] else { return spec }
         return ToolSpec(mutates: spec.mutates, name: spec.name, help: help, params: spec.params)
     }
+
+    static let clickExtrasHelp = "button \"right\" opens an element's context menu (in the background when the app allows it; the menu's items come back with IDs to click). modifiers (e.g. [\"cmd\"] to add to a selection, [\"shift\"] to extend it) and hold_ms (press and hold) always use the pointer, like x and y. Returns what changed."
+    static let dragHelp = "Drag and drop with the user's pointer: press at from (an element from the latest observe, or x,y), move there in steps, release at to. For moving files or items, reordering, sliders, resizing or selecting by dragging, when no element click, menu or key does it. It waits until the user stops using the computer for a moment, then puts their pointer back. modifiers: e.g. [\"option\"] to copy. Returns what changed."
+    static let hoverHelp = "Rest the user's pointer over an element or x,y for ms so hover menus and tooltips open, then put it back. Returns what appeared meanwhile. Use it only for things that show on hover alone; it waits until the user stops using the computer for a moment."
+    static let modifierNames = ["cmd", "shift", "option", "ctrl"]
 
     static let allSpecs: [ToolSpec] = [
         ToolSpec(mutates: false, name: "observe",
@@ -102,12 +109,36 @@ final class ToolRouter: ToolProvider, @unchecked Sendable {
                     .init(name: "query", kind: .string(maxLength: 100), required: false, help: "List only elements whose role, title, description or value contains this (any case), searched over the whole window, including parts scrolled out of view. Use it to find things on long pages; the IDs work like any observe's."),
                  ]),
         ToolSpec(mutates: true, name: "click",
-                 help: "Click an element from the latest observe (pressed through Accessibility in the background, so the user's pointer doesn't move and they can keep working). Give x and y only as a last resort, when there's no element even with observe's query; that waits until the user stops using the computer for a moment, moves their pointer and always needs their approval. Returns what changed.",
+                 help: "Click an element from the latest observe (pressed through Accessibility in the background, so the user's pointer doesn't move and they can keep working). Give x and y only as a last resort, when there's no element even with observe's query; that waits until the user stops using the computer for a moment, moves their pointer and always needs their approval. " + clickExtrasHelp,
                  params: [
                     .init(name: "element_id", kind: .string(maxLength: 12), required: false, help: "Element ID from the latest observe, e.g. e12."),
                     .init(name: "x", kind: .integer(min: -100_000, max: 100_000), required: false, help: "Screen x in points (only without element_id)."),
                     .init(name: "y", kind: .integer(min: -100_000, max: 100_000), required: false, help: "Screen y in points (only without element_id)."),
                     .init(name: "count", kind: .integer(min: 1, max: 3), required: false, help: "2 for a double click (needs the pointer). Default 1."),
+                    .init(name: "button", kind: .choice(["left", "right"]), required: false, help: "right for a right-click (context menu). Default left."),
+                    .init(name: "modifiers", kind: .list(modifierNames), required: false, help: "Keys held during the click, e.g. [\"cmd\"]. Uses the pointer."),
+                    .init(name: "hold_ms", kind: .integer(min: 0, max: 5000), required: false, help: "Press and hold this long before releasing (left button, single click). Uses the pointer. Default 0."),
+                 ]),
+        ToolSpec(mutates: true, name: "drag",
+                 help: dragHelp + " Always needs the user's approval; dropping on the Trash is flagged as hard to undo.",
+                 params: [
+                    .init(name: "from_element_id", kind: .string(maxLength: 12), required: false, help: "Where to press: element ID from the latest observe. Give this or from_x and from_y."),
+                    .init(name: "from_x", kind: .integer(min: -100_000, max: 100_000), required: false, help: "Screen x to press at."),
+                    .init(name: "from_y", kind: .integer(min: -100_000, max: 100_000), required: false, help: "Screen y to press at."),
+                    .init(name: "to_element_id", kind: .string(maxLength: 12), required: false, help: "Where to let go: element ID from the latest observe. Give this or to_x and to_y."),
+                    .init(name: "to_x", kind: .integer(min: -100_000, max: 100_000), required: false, help: "Screen x to let go at (may be outside the window, e.g. the Dock)."),
+                    .init(name: "to_y", kind: .integer(min: -100_000, max: 100_000), required: false, help: "Screen y to let go at."),
+                    .init(name: "modifiers", kind: .list(modifierNames), required: false, help: "Keys held during the drag, e.g. [\"option\"] to copy."),
+                    .init(name: "hold_ms", kind: .integer(min: 0, max: 2000), required: false, help: "How long to hold the press before moving (default 150)."),
+                    .init(name: "duration_ms", kind: .integer(min: 100, max: 5000), required: false, help: "How long the move takes (default 600)."),
+                 ]),
+        ToolSpec(mutates: true, name: "hover",
+                 help: hoverHelp + " Always needs the user's approval.",
+                 params: [
+                    .init(name: "element_id", kind: .string(maxLength: 12), required: false, help: "Element ID from the latest observe. Give this or x and y."),
+                    .init(name: "x", kind: .integer(min: -100_000, max: 100_000), required: false, help: "Screen x in points."),
+                    .init(name: "y", kind: .integer(min: -100_000, max: 100_000), required: false, help: "Screen y in points."),
+                    .init(name: "ms", kind: .integer(min: 100, max: 3000), required: false, help: "How long the pointer rests there (default 600)."),
                  ]),
         ToolSpec(mutates: true, name: "type",
                  help: "Type text into a text field or document: the given element, or whatever has focus in the app. Inserts at the caret, replacing any selection. Refused for password fields.",
@@ -230,6 +261,8 @@ final class ToolRouter: ToolProvider, @unchecked Sendable {
         switch name {
         case "observe": return observe(args)
         case "click": return click(args, note)
+        case "drag": return drag(args, note)
+        case "hover": return hover(args, note)
         case "type": return type(args, note)
         case "key": return key(args, note)
         case "scroll": return scroll(args, note)
@@ -299,6 +332,98 @@ final class ToolRouter: ToolProvider, @unchecked Sendable {
         case (_?, _): return .failure(ToolError("give element_id or coordinates, not both"))
         default:
             return .failure(ToolError(wantsRect ? "give element_id, or all of x, y, width and height" : "give element_id, or both x and y"))
+        }
+    }
+
+    /// How a click presses: which button, the keys held, how many clicks, how long it holds.
+    struct ClickStyle: Equatable {
+        enum Button: String { case left, right }
+        var button = Button.left
+        /// Canonical order: ctrl, option, shift, cmd (as macOS menus show them).
+        var modifiers: [String] = []
+        var count = 1
+        var holdMs = 0
+
+        /// A plain left click: the click tool works exactly as it always did.
+        var isPlain: Bool { button == .left && modifiers.isEmpty && holdMs == 0 }
+        var symbols: String { ToolRouter.modifierSymbols(modifiers) }
+        var flags: CGEventFlags { ToolRouter.eventFlags(modifiers) }
+
+        /// For approvals: "click", "right-click", "⌘-click", "⇧-double-click", "press and hold".
+        var verb: String {
+            let base = button == .right ? "right-click" : holdMs > 0 ? "press and hold"
+                : count == 2 ? "double-click" : count == 3 ? "triple-click" : "click"
+            return symbols.isEmpty ? base : "\(symbols)-\(base)"
+        }
+
+        /// What Claude's cursor shows: nil for a plain click (just the pulse, as before).
+        var label: String? {
+            guard !isPlain else { return nil }
+            let base = button == .right ? "Right-click" : holdMs > 0 ? "Hold"
+                : count == 2 ? "Double-click" : count == 3 ? "Triple-click" : "Click"
+            return symbols.isEmpty ? base : "\(symbols) \(base)"
+        }
+    }
+
+    /// The click tool's button, modifiers, count and hold, checked together.
+    static func clickStyle(_ args: [String: Any]) -> Result<ClickStyle, ToolError> {
+        var s = ClickStyle()
+        s.count = args["count"] as? Int ?? 1
+        s.button = (args["button"] as? String).flatMap(ClickStyle.Button.init) ?? .left
+        s.modifiers = canonicalModifiers(args["modifiers"] as? [String] ?? [])
+        s.holdMs = args["hold_ms"] as? Int ?? 0
+        if s.button == .right, s.count > 1 { return .failure(ToolError("a right-click is a single click; leave count at 1")) }
+        if s.holdMs > 0, s.button == .right { return .failure(ToolError("hold_ms works with the left button only")) }
+        if s.holdMs > 0, s.count > 1 { return .failure(ToolError("hold_ms is one long press; leave count at 1")) }
+        return .success(s)
+    }
+
+    static func canonicalModifiers(_ m: [String]) -> [String] { ["ctrl", "option", "shift", "cmd"].filter(m.contains) }
+
+    static func modifierSymbols(_ m: [String]) -> String {
+        let sym = ["ctrl": "⌃", "option": "⌥", "shift": "⇧", "cmd": "⌘"]
+        return canonicalModifiers(m).compactMap { sym[$0] }.joined()
+    }
+
+    static func eventFlags(_ m: [String]) -> CGEventFlags {
+        var f: CGEventFlags = []
+        if m.contains("cmd") { f.insert(.maskCommand) }
+        if m.contains("shift") { f.insert(.maskShift) }
+        if m.contains("option") { f.insert(.maskAlternate) }
+        if m.contains("ctrl") { f.insert(.maskControl) }
+        return f
+    }
+
+    /// The drag tool's two ends, each an element or a point (never both, never neither).
+    static func dragEnds(_ args: [String: Any]) -> Result<(from: Aim, to: Aim), ToolError> {
+        func end(_ side: String) -> Result<Aim, ToolError> {
+            var sub: [String: Any] = [:]
+            for key in ["element_id", "x", "y"] { if let v = args["\(side)_\(key)"] { sub[key] = v } }
+            switch aim(sub, wantsRect: false) {
+            case .success(let a): return .success(a)
+            case .failure:
+                let given = args["\(side)_element_id"] != nil && (args["\(side)_x"] != nil || args["\(side)_y"] != nil)
+                return .failure(ToolError(given ? "give \(side)_element_id or \(side)_x and \(side)_y, not both"
+                                                : "give \(side)_element_id, or both \(side)_x and \(side)_y"))
+            }
+        }
+        switch (end("from"), end("to")) {
+        case (.failure(let e), _), (_, .failure(let e)): return .failure(e)
+        case (.success(let a), .success(let b)):
+            if a == b { return .failure(ToolError("from and to are the same; give two different places")) }
+            return .success((a, b))
+        }
+    }
+
+    /// The points a drag moves through after pressing at `a`: eased (slow to start and stop, so
+    /// apps see the drag begin and the drop target notice it), ending exactly at `b`. Never
+    /// includes `a`; about one step per 10 points, 8 to 60 of them.
+    static func dragPath(from a: CGPoint, to b: CGPoint) -> [CGPoint] {
+        let dist = hypot(b.x - a.x, b.y - a.y)
+        let steps = min(60, max(8, Int((dist / 10).rounded(.up))))
+        return (1...steps).map { i in
+            let s = CursorMotion.ease(CGFloat(i) / CGFloat(steps))
+            return i == steps ? b : CGPoint(x: a.x + (b.x - a.x) * s, y: a.y + (b.y - a.y) * s)
         }
     }
 
