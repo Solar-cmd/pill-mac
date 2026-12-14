@@ -90,3 +90,17 @@ private func change(_ w: inout Watchdog, _ k: String = "x") {
     #expect(w.checkpoint() == false)
     #expect(w.maxSteps == 30)
 }
+
+@Test func typingReportsChangedLikeClick() {
+    let r = ToolRouter.typedResult("hi", method: "keys", before: "", after: "hi")
+    #expect((r["changed"] as? [String: Any])?["any"] as? Bool == true)
+    let same = ToolRouter.typedResult("", method: "keys", before: "x", after: "x")
+    #expect((same["changed"] as? [String: Any])?["any"] as? Bool == false)
+    // Unreadable field: no claim either way.
+    #expect(ToolRouter.typedResult("hi", method: "keys", before: nil, after: nil)["changed"] == nil)
+    // The router reads it the way it reads click's.
+    let text = ToolResult.json(r).text
+    let any = ((try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any])
+        .flatMap { $0["changed"] as? [String: Any] }?["any"] as? Bool
+    #expect(any == true)
+}

@@ -67,6 +67,18 @@ extension AppDelegate {
         let secret = await client.tool("type", ["text": "hunter2", "element_id": el["SecureTextField"] ?? secure])
         print("SELFTEST do secure-type error=[\(secret.text)] field-empty=\(window.passwordField.stringValue.isEmpty) asked=\(asked)")
 
+        // 3b. Auto mode, typing alone is progress: a type that changes the field, then a checkpoint,
+        // earns steps. Runs here, while Pill is still the active app: once the pointer test hands
+        // focus back to your app, typing into Pill's own test field through Accessibility ended the
+        // test process silently (seen in testing).
+        router.autoMode = true
+        router.resetWatchdog(auto: true)
+        let autoTyped = await client.tool("type", ["text": " Hopper", "element_id": el["Name"] ?? name])
+        let cpTyped = await client.tool("checkpoint", ["note": "typed a name"])
+        let typedExtends = !autoTyped.isError && cpTyped.json?["budget_extended"] as? Bool == true
+        router.autoMode = false
+        freshWatchdog()
+
         // 4. Keys: unknown combos are refused, never guessed.
         let badKey = await client.tool("key", ["combo": "cmd+banana"])
         let twoKeys = await client.tool("key", ["combo": "a+b"])
@@ -146,7 +158,7 @@ extension AppDelegate {
         let ext1 = cp1.json?["budget_extended"] as? Bool ?? false
         let left1 = cp1.json?["steps_left"] as? Int ?? 0
         let ext2 = cp2.json?["budget_extended"] as? Bool ?? true
-        print("SELFTEST do auto asked=\(autoAsked) deletes+\(window.deletes - autoDeletes0) approver=\(autoApprover) secure-denied=\(autoSecretDenied) extended=\(ext1 && left1 > 30) then=\(ext2)")
+        print("SELFTEST do auto asked=\(autoAsked) deletes+\(window.deletes - autoDeletes0) approver=\(autoApprover) secure-denied=\(autoSecretDenied) extended=\(ext1 && left1 > 30) then=\(ext2) typed-extends=\(typedExtends)")
         router.autoMode = false
         freshWatchdog()
         asked = []

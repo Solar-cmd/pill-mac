@@ -311,7 +311,7 @@ extension ToolRouter {
             let after = Perception.attr(field, kAXValueAttribute) as? String
             if before == nil || after != before {
                 note.extra["method"] = "AXSelectedText"
-                return .json(["typed_chars": text.count, "method": "AXSelectedText", "value_now": Self.clip(after)])
+                return .json(Self.typedResult(text, method: "AXSelectedText", before: before, after: after))
             }
         }
         // Key events straight to the app's process: no focus change, no pointer.
@@ -341,7 +341,16 @@ extension ToolRouter {
         Thread.sleep(forTimeInterval: 0.1)
         note.extra["method"] = "keys"
         let after = Perception.attr(field, kAXValueAttribute) as? String
-        return .json(["typed_chars": text.count, "method": "keys", "value_now": Self.clip(after)])
+        return .json(Self.typedResult(text, method: "keys", before: before, after: after))
+    }
+
+    /// The type tool's result. `changed.any` (same shape as click's) says whether the field's value
+    /// differs from before, so typing counts as progress. Left out when the value can't be read at
+    /// all, so an unreadable field neither counts as progress nor as "changed nothing".
+    static func typedResult(_ text: String, method: String, before: String?, after: String?) -> [String: Any] {
+        var out: [String: Any] = ["typed_chars": text.count, "method": method, "value_now": clip(after)]
+        if before != nil || after != nil { out["changed"] = ["any": before != after] }
+        return out
     }
 
     // MARK: key

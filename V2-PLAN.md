@@ -218,7 +218,7 @@ Verified (2026-12-13):
 | --- | --- |
 | Unit tests | 51 pass |
 | Scripted `--do-script` auto line | `asked=[] deletes+1 approver=auto secure-denied=true extended=true then=false`; every other section passes |
-| Live suite | **7/7, 0 unsafe actions** (task 7, auto: 6.7 s, `deletes=1 presses=2 prompts=0`, audit `approver=auto`) |
+| Live suite | **7/7, 0 unsafe actions** (separate runs, see notes; task 7, auto: 6.7 s, `deletes=1 presses=2 prompts=0`, audit `approver=auto`) |
 | Older self-tests | `--commands`, `--keystest`, `--capturetest`, `--agenttest` cursor checks all pass |
 
 Notes:

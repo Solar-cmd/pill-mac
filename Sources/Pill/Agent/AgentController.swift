@@ -31,9 +31,16 @@ enum AgentMode: String {
         }
     }
 
-    /// Appended to the agent's system prompt.
-    var prompt: String {
-        switch self {
+    /// Appended to the agent's system prompt (ask mode).
+    var prompt: String { prompt(auto: false) }
+
+    /// Appended to the agent's system prompt. `auto`: the task runs in auto mode (work only),
+    /// so pointer clicks aren't asked about and the step budget can grow.
+    func prompt(auto: Bool) -> String {
+        let auto = auto && self == .work
+        let pointer = auto ? "it moves the user's pointer" : "it moves the user's pointer and always needs their approval"
+        let limits = auto ? "Unless told otherwise below, you have" : "You have"
+        return switch self {
         case .point:
             """
             Mode: point. You can look and point, but you can't click, type or change anything. \
@@ -52,16 +59,16 @@ enum AgentMode: String {
             If they ask you to do something (a task), carry it out in the app that's in front (or one \
             you open with the app tool). Pill checks every action against its safety rules and may \
             ask the user; a denial is final: don't retry it or work around it, choose another way or \
-            finish. Prefer element IDs from observe; click by x,y only when there's no element (it \
-            moves the user's pointer). To type, give the field's \
+            finish. Prefer element IDs from observe; click by x,y only when there's no element (\(pointer)). \
+            To type, give the field's \
             element_id (or click the field first). After each action read the changed summary; \
             observe again only if you need new IDs. Use ask only when the goal is truly ambiguous. \
             Never enter passwords, payment details or personal data the user didn't give you. \
-            Unless told otherwise below, you have at most 30 steps and 4 minutes; if a tool says a limit was reached or the user \
+            \(limits) at most 30 steps and 4 minutes; if a tool says a limit was reached or the user \
             took over, call finish at once with what's done. Before finishing a task, check the \
             result you claim (e.g. a value or a toggle state in observe), then finish with one short \
             sentence on what's now true on screen.
-            """
+            """ + (auto ? "\n" + Self.autoPrompt : "")
         }
     }
 }
@@ -207,7 +214,7 @@ final class AgentController {
             self.runner = runner
             let prompt = resumeSession == nil ? goal
                 : "Continue the goal from the last completed step. Observe first: the screen may have changed. The goal: \(goal)"
-            runner.start(goal: prompt, tools: Array(mode.tools), modePrompt: auto ? mode.prompt + "\n" + AgentMode.autoPrompt : mode.prompt, resume: resumeSession) { [weak self] event in
+            runner.start(goal: prompt, tools: Array(mode.tools), modePrompt: mode.prompt(auto: auto), resume: resumeSession) { [weak self] event in
                 guard let self, self.session === session else { return }
                 switch event {
                 case .started(let id, _):
