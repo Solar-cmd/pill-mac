@@ -5,7 +5,9 @@ import AppKit
 /// CLI), take turns with the screen, and ask approvals through the pill one at a time.
 extension AppDelegate {
     /// At most this many tasks at once (each is a claude CLI).
-    static let maxSideTasks = 5
+    static var maxSideTasks: Int { Settings.noDelay ? noDelaySideTasks : 5 }
+    /// /nodelay: every demo task at once.
+    static let noDelaySideTasks = 10
     /// What a side task stopped by the user (Esc, /stop) reports; a limit or failure says otherwise.
     static let stoppedByYou = "Stopped by you."
 
@@ -18,7 +20,7 @@ extension AppDelegate {
                        onDone: @escaping (String, Bool) -> Void) -> AgentController? {
         sideAgents.removeAll { !$0.isRunning }
         guard sideAgents.count < Self.maxSideTasks else { return nil }
-        let a = AgentController()
+        let a = sideWarm.isEmpty ? AgentController() : sideWarm.removeFirst()
         let name = label ?? "Side task"
         if let target { a.target = { target } }
         a.nonstopNext = nonstop
@@ -32,6 +34,7 @@ extension AppDelegate {
                 if self.promptOwner === a { self.promptAnswered() }
                 self.sideAgents.removeAll { $0 === a }
                 self.updateSideFootnote()
+                if self.sideAgents.isEmpty { self.prewarmSideTasks() }   // ready for the next run
             }
         }
         a.onApproval = { [weak self, weak a] approval, _ in
@@ -53,6 +56,34 @@ extension AppDelegate {
         DemoLog.post("started: \(goal.prefix(120))", task: name)
         updateSideFootnote()
         return a
+    }
+
+    /// /nodelay with the demo open: a Claude started for each demo task, so Run all in parallel
+    /// skips start-up. They wait up to 10 minutes; closing the demo lets them go.
+    @MainActor
+    func prewarmSideTasks() {
+        guard Settings.noDelay, Settings.backend != "local", let demo = DemoWindow.current, demo.isVisible else {
+            dropSideWarm()
+            return
+        }
+        sideWarm.removeAll { !$0.hasWarm }
+        while sideWarm.count < Self.noDelaySideTasks {
+            let a = AgentController()
+            a.prewarm(nonstop: true, lifetime: 600)
+            sideWarm.append(a)
+        }
+        if demoCloseWatch == nil {
+            demoCloseWatch = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: demo, queue: .main) { _ in
+                MainActor.assumeIsolated { (NSApp.delegate as? AppDelegate)?.dropSideWarm() }
+            }
+        }
+    }
+
+    @MainActor
+    func dropSideWarm() {
+        sideWarm.forEach { $0.dropWarm() }
+        sideWarm.removeAll()
+        if let w = demoCloseWatch { NotificationCenter.default.removeObserver(w); demoCloseWatch = nil }
     }
 
     /// Shows an approval or question in the pill now, or after the one showing is answered.

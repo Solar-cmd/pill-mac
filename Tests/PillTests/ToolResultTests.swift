@@ -23,7 +23,7 @@ private func roundTripped(_ r: ToolResult, elapsed: Int) -> String {
         let old = roundTripped(r, elapsed: 17)
         r.object?["elapsed_ms"] = 17
         r.seal()
-        #expect(r.object == nil)
+        #expect(r.object != nil)   // still readable after sealing (steps reads it)
         #expect(r.text == old)
     }
 }

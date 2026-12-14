@@ -452,6 +452,15 @@ extension ToolRouter {
         if typos > 0 { note.extra["typos_fixed"] = typos }
         let stopped = ToolResult.error(ToolError("the task was stopped partway through typing"))
 
+        // replace: select everything first, so the text takes the field's whole content.
+        if (args["replace"] as? Bool) == true, canInsert {
+            let length = (Perception.attr(field, kAXValueAttribute) as? String)?.utf16.count ?? 0
+            var range = CFRange(location: 0, length: length)
+            if let all = AXValueCreate(.cfRange, &range) {
+                _ = Self.onMain(own) { AXUIElementSetAttributeValue(field, kAXSelectedTextRangeAttribute as CFString, all) == .success }
+            }
+            note.extra["replaced"] = true
+        }
         // Accessibility first: the first word tells whether the field takes inserted text.
         var useAX = false
         var done = 0

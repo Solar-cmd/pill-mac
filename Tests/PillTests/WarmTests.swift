@@ -28,3 +28,36 @@ import Testing
     #expect(Perception.shown("short", role: "AXButton") == "short")
     #expect(Perception.shown(String(repeating: "b", count: 1200), role: "AXTextArea").count == 1001)
 }
+
+@MainActor @Test func noDelayFinishesWithTheLastActionInsteadOfCheckingFirst() {
+    let fast = AgentController.modePrompt(.work, auto: true, noDelay: true)
+    #expect(!fast.contains(AgentController.checkBeforeFinishing))
+    #expect(fast.contains(AgentController.finishWithLastAction))
+    let normal = AgentController.modePrompt(.work, auto: true, noDelay: false)
+    #expect(normal.contains(AgentController.checkBeforeFinishing))
+}
+
+@Test func noDelaysBaseInstructionsFinishWithTheLastAction() {
+    #expect(AgentRunner.systemPrompt.contains(AgentRunner.verifiedFinish))
+    #expect(AgentRunner.prompt(noDelay: true).contains(AgentRunner.noDelayFinish))
+    #expect(!AgentRunner.prompt(noDelay: true).contains(AgentRunner.verifiedFinish))
+    #expect(AgentRunner.prompt(noDelay: false) == AgentRunner.systemPrompt)
+}
+
+@Test func aSealedResultKeepsItsFieldsForSteps() {
+    var r = ToolResult.json(["changed": ["any": true], "chose": "Window"])
+    r.seal()
+    #expect(r.object?["chose"] as? String == "Window")
+    #expect(r.text.contains("\"chose\":\"Window\""))
+    r.object?["note"] = "x"
+    #expect(r.text.contains("\"note\":\"x\""))
+    #expect(ToolRouter.stopAfter(r.object) == nil)
+}
+
+@Test func onlyNoDelayActionsCanFinishTheTask() {
+    let click = ToolRouter.allSpecs.first { $0.name == "click" }!
+    #expect(!click.params.contains { $0.name == "finish" })
+    #expect(ToolRouter.noDelaySpec(click).params.contains { $0.name == "finish" })
+    let observe = ToolRouter.allSpecs.first { $0.name == "observe" }!
+    #expect(!ToolRouter.noDelaySpec(observe).params.contains { $0.name == "finish" })
+}

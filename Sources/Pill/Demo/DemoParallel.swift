@@ -120,5 +120,6 @@ extension DemoWindow {
         let line = "Run all in parallel finished: \(passed)/\(screens.count) passed in \(Self.clock(total)) (one after another would be the sum: \(Self.clock(Double(results.values.map(\.seconds).reduce(0, +)))))"
         resultLabel.stringValue = line
         DemoLog.shared.add(line)
+        onRunAllFinished?(report(total: total))
     }
 }

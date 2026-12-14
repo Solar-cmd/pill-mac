@@ -7,9 +7,11 @@ extension ToolRouter {
     func steps(_ list: [[String: Any]], finish: String? = nil) async -> ToolResult {
         var done: [[String: Any]] = []
         var stopped: String?
+        batching = true
         for (i, raw) in list.enumerated() {
             if let why = await runStep(i, raw, into: &done) { stopped = why; break }
         }
+        batching = false
         // Nothing ran at all because the first step was malformed: an error, like a bad call.
         if done.isEmpty, let stopped { return .error(ToolError(stopped)) }
         let ok = done.filter { $0["error"] == nil }.count
@@ -17,7 +19,13 @@ extension ToolRouter {
         if let stopped {
             out["stopped"] = stopped
             out["note"] = done.count < list.count ? "the remaining steps didn't run; observe before going on" : "observe before going on"
-        } else if noDelay, let finish, !finish.isEmpty, ok == list.count {
+        }
+        // No-delay: the window as the batch left it, so no observe turn is needed.
+        if noDelay, done.contains(where: { ($0["changed"] as? [String: Any])?["any"] as? Bool == true }), out["finished"] == nil {
+            let look = await call(Self.allSpecs.first { $0.name == "observe" }!, arguments: [:])
+            if !look.isError, look.imageJPEG == nil { out["observe"] = look.text }
+        }
+        if noDelay, stopped == nil, let finish, !finish.isEmpty, ok == list.count {
             // Every step went through as planned: the task ends here (no-delay mode).
             DispatchQueue.main.async { self.onFinish?(finish, true) }
             out["finished"] = true

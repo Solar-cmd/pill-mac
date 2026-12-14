@@ -376,7 +376,7 @@ final class AgentController {
             warm.adopt(prompt, onEvent: onEvent)
         } else {
             runner.start(goal: prompt, tools: Array(taskMode.tools), modePrompt: Self.modePrompt(taskMode, auto: taskAuto, noDelay: taskNoDelay),
-                         model: currentModel, resume: resume, mcpConfig: session.configURL, onEvent: onEvent)
+                         model: currentModel, resume: resume, mcpConfig: session.configURL, noDelay: taskNoDelay, onEvent: onEvent)
         }
     }
 
@@ -387,7 +387,8 @@ final class AgentController {
     /// Starts a Claude for the next /work task now (tool server and CLI, no message yet), so the
     /// task skips their start-up. Idempotent; stopped after `warmLifetime` unused. `nonstop`:
     /// for the demo's Run all (auto mode).
-    func prewarm(nonstop: Bool = false) {
+    func prewarm(nonstop: Bool = false, lifetime: TimeInterval = AgentController.warmLifetime) {
+        warmFor = lifetime
         let auto = Settings.handsFree || nonstop
         let key = Self.warmKey(auto: auto, model: ModelRouting.model(Settings.model), noDelay: Settings.noDelay)
         if let w = warm, w.key == key, w.runner?.isRunning != false {
@@ -409,7 +410,7 @@ final class AgentController {
             guard self.warm?.session === session else { session.stop(); return }
             let runner = AgentRunner()
             runner.start(goal: nil, tools: Array(AgentMode.work.tools), modePrompt: Self.modePrompt(.work, auto: auto, noDelay: Settings.noDelay),
-                         model: ModelRouting.model(Settings.model), mcpConfig: session.configURL) { [weak self] event in
+                         model: ModelRouting.model(Settings.model), mcpConfig: session.configURL, noDelay: Settings.noDelay) { [weak self] event in
                 // Before a task takes it, only a failure matters: forget it.
                 if case .failed = event, let self, self.warm?.session === session { self.dropWarm() }
             }
@@ -425,6 +426,9 @@ final class AgentController {
         return (w.session, runner)
     }
 
+    /// A ready Claude is waiting (or still starting).
+    var hasWarm: Bool { warm.map { $0.runner?.isRunning != false } ?? false }
+
     func dropWarm() {
         warmExpiry?.cancel()
         guard let w = warm else { return }
@@ -437,7 +441,7 @@ final class AgentController {
         warmExpiry?.cancel()
         let work = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.dropWarm() } }
         warmExpiry = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.warmLifetime, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + warmFor, execute: work)
     }
 
     /// The first call after Claude launched: log how the start went.
@@ -450,6 +454,8 @@ final class AgentController {
     }
 
     private var taskNoDelay = false
+    /// How long a ready Claude waits for a task before it's let go.
+    private var warmFor: TimeInterval = AgentController.warmLifetime
     /// Timed test runs (--no-screen): never borrow the real pointer or the front.
     nonisolated static let noScreen = CommandLine.arguments.contains("--no-screen")
 
@@ -457,8 +463,13 @@ final class AgentController {
     static func modePrompt(_ mode: AgentMode, auto: Bool, noDelay: Bool) -> String {
         let base = mode.prompt(auto: auto)
         guard noDelay, mode == .work else { return base }
-        return base + "\n\nNo-delay mode: the user wants this done as fast as possible. Plan the whole task from the first look and do it in as few calls as you can: one steps call when the actions are known, with finish set to your summary when the steps' own results will show it worked (then no turn to check is needed). Only observe again when you must read something new."
+        // The usual "check before finishing" costs a whole turn: here the action results are the check.
+        let fast = base.replacingOccurrences(of: Self.checkBeforeFinishing, with: Self.finishWithLastAction)
+        return fast + "\n\nNo-delay mode: the user wants this done as fast as possible. Plan the whole task from the first look and do it in as few calls as you can: one steps call when the actions are known. Don't write text, only call tools. Give your last action (click, type, key or steps) finish set to your summary, so the task ends the moment it works. Call finish in the same response as your last action, right after it (it runs after them, and is refused if that action failed): never spend a turn only to finish. Results of clicks and steps that change the window include a fresh observe: use it, don't call observe again."
     }
+
+    nonisolated static let checkBeforeFinishing = "Before finishing a task, check the result you claim (e.g. a value or a toggle state in observe), then finish with one short sentence on what's now true on screen."
+    nonisolated static let finishWithLastAction = "Call finish in the same response as your last action, right after it, with one short sentence on what you did; the action's own result is the check (finish is refused if that action failed)."
 
     nonisolated static let screenWaitText = "Waiting for a moment to use the screen…"
 

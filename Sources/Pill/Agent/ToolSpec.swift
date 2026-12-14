@@ -127,8 +127,10 @@ struct ToolError: Error, Equatable {
 struct ToolResult {
     /// A structured result, kept as a dictionary until it's sealed (or `text` is read), so the
     /// router can read and add to it and the JSON is encoded once.
-    var object: [String: Any]?
+    var object: [String: Any]? { didSet { sealed = false } }
     private var plain: String
+    /// `plain` holds `object` encoded (sealed), so reading `text` doesn't encode it again.
+    private var sealed = false
     var imageJPEG: Data?
     var isError = false
 
@@ -140,13 +142,16 @@ struct ToolResult {
 
     /// What the model gets: plain text, or `object` as JSON.
     var text: String {
-        get { object.map(Self.encode) ?? plain }
+        get { sealed ? plain : object.map(Self.encode) ?? plain }
         set { plain = newValue; object = nil }
     }
 
     /// Encodes `object` now, so later reads of `text` don't encode it again.
+    /// The object stays readable (steps reads each step's result); later changes to it unseal.
     mutating func seal() {
-        if object != nil { text = text }
+        guard let object else { return }
+        plain = Self.encode(object)
+        sealed = true
     }
 
     static func error(_ e: ToolError) -> ToolResult { ToolResult(text: e.message, isError: true) }

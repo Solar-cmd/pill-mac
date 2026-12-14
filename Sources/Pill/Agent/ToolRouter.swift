@@ -76,6 +76,10 @@ final class ToolRouter: ToolProvider, @unchecked Sendable {
     var noDelay = false { didSet { Self.quickSettle = noDelay } }
     /// Off for timed test runs (--no-screen): steps that need the real pointer or the front are refused.
     var screenAllowed = true
+    /// The last action failed (or its batch stopped early): a no-delay finish right after it is refused.
+    private var lastFailed = false
+    /// Inside a steps batch: single steps don't bring a fresh observe; the batch does at its end.
+    var batching = false
     /// Settling waits less (set while a /nodelay task runs).
     nonisolated(unsafe) static var quickSettle = false
     var onCheckpoint: ((String) -> Void)?
@@ -87,7 +91,29 @@ final class ToolRouter: ToolProvider, @unchecked Sendable {
     private let mutations = DispatchQueue(label: "pill.agent.mutations")
 
     /// What tools/list shows: the allowed tools, described for this task's mode.
-    var specs: [ToolSpec] { Self.specs(auto: autoMode).filter { allowed.contains($0.name) } }
+    var specs: [ToolSpec] {
+        Self.specs(auto: autoMode).filter { allowed.contains($0.name) }.map { noDelay ? Self.noDelaySpec($0) : $0 }
+    }
+
+    /// Actions that can end the task themselves in no-delay mode (their `finish` argument).
+    static let finishesWith: Set<String> = ["click", "type", "key"]
+
+    /// No-delay mode's finish: called with the last action, not a turn later after checking.
+    static func noDelaySpec(_ spec: ToolSpec) -> ToolSpec {
+        if finishesWith.contains(spec.name) {
+            return ToolSpec(mutates: spec.mutates, name: spec.name, help: spec.help, params: spec.params + [
+                .init(name: "finish", kind: .string(maxLength: 600), required: false,
+                      help: "When this is the task's last action: the summary to finish with. The task ends as soon as this action works (a failed action doesn't finish), saving a turn."),
+            ])
+        }
+        guard spec.name == "finish" else { return spec }
+        return ToolSpec(mutates: spec.mutates, name: spec.name,
+                        help: "End the task. Call it in the same response as your last action, right after it: it runs after that action and is refused if the action failed.",
+                        params: [
+                            .init(name: "summary", kind: .string(maxLength: 600), required: true, help: "One short sentence on what you did."),
+                            .init(name: "success", kind: .boolean, required: true, help: "Whether the goal was achieved."),
+                        ])
+    }
 
     /// Every tool. In auto mode nothing waits for the user's approval, so the help doesn't say it does.
     static func specs(auto: Bool) -> [ToolSpec] { auto ? autoSpecs : allSpecs }
@@ -159,6 +185,7 @@ final class ToolRouter: ToolProvider, @unchecked Sendable {
                     .init(name: "text", kind: .string(maxLength: 5000), required: true, help: "The text to type. Use \\n for new lines."),
                     .init(name: "element_id", kind: .string(maxLength: 12), required: false, help: "Field to type into, from the latest observe. Omit to use the focused field."),
                     .init(name: "paste", kind: .boolean, required: false, help: "Insert all at once instead of typing it out. Code is pasted by default; set true for other long structured text."),
+                    .init(name: "replace", kind: .boolean, required: false, help: "Replace everything in the field with the text, instead of inserting at the caret (e.g. rewrite the code in an editor)."),
                  ]),
         ToolSpec(mutates: true, name: "key",
                  help: "Press a key or shortcut in the app, e.g. return, escape, tab, down, cmd+a, cmd+shift+s, f5. Plain keys reach the app in the background; other cmd, ctrl or option shortcuts need the app in front, so they wait until the user stops using the computer for a moment: use them only when there's no other way. Shortcuts that close or quit things need the user's approval.",
@@ -258,6 +285,13 @@ final class ToolRouter: ToolProvider, @unchecked Sendable {
                 queue.async { cont.resume(returning: OwnApp.serially(own) { self.run(spec.name, arguments, note) }) }
             }
         }
+        if spec.name != "finish" { lastFailed = result.isError || result.object?["stopped"] != nil }
+        // No-delay: an action given `finish` ends the task when it works.
+        if noDelay, Self.finishesWith.contains(spec.name), !result.isError,
+           let summary = (arguments["finish"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty {
+            DispatchQueue.main.async { self.onFinish?(summary, true) }
+            result.object?["finished"] = true
+        }
         let ms = Int(Date().timeIntervalSince(start) * 1000)
         let argsKey = (try? JSONSerialization.data(withJSONObject: arguments, options: [.sortedKeys]))
             .flatMap { String(data: $0, encoding: .utf8) } ?? ""
@@ -309,7 +343,8 @@ final class ToolRouter: ToolProvider, @unchecked Sendable {
             note.extra["followed_window"] = true
         }
         if !notes.isEmpty { result.add(note: notes.joined(separator: "; ")) }
-        if noDelay, ["click", "key"].contains(name), !result.isError, Self.changedView(result.object) {
+        if noDelay, !batching, ["click", "key"].contains(name), !result.isError, result.object?["menu_items"] == nil,
+           Self.changedView(result.object) || (result.object?["changed"] as? [String: Any])?["any"] as? Bool == true {
             // Saves the observe turn that would come next; IDs in it work at once.
             let look = observe([:])
             if !look.isError, look.imageJPEG == nil, var o = result.object {
@@ -351,6 +386,11 @@ final class ToolRouter: ToolProvider, @unchecked Sendable {
         case "finish":
             let summary = args["summary"] as? String ?? ""
             let success = args["success"] as? Bool ?? false
+            // No-delay mode lets Claude finish in the same response as its last action, before
+            // seeing that action's result: not if it failed.
+            if noDelay, success, lastFailed {
+                return .error(ToolError("not finished: the action just before finish failed or its steps stopped early; read its result, fix it, then finish"))
+            }
             DispatchQueue.main.async { self.onFinish?(summary, success) }
             return .json(["finished": true])
         default: return .error(ToolError("unknown tool \(name)"))
@@ -558,12 +598,13 @@ final class ToolRouter: ToolProvider, @unchecked Sendable {
     static func settled(_ target: AgentTarget, watching acted: AXUIElement? = nil) -> Perception.Snapshot? {
         let quick = quickSettle
         let deadline = Date().addingTimeInterval(quick ? 0.5 : 0.8)
-        let still: TimeInterval = quick ? 0.08 : 0.15
+        let still: TimeInterval = quick ? 0.04 : 0.15
+        let tick: TimeInterval = quick ? 0.02 : 0.05
         let first = try? Perception.snapshot(target, maxElements: 300)
         var glance = Perception.glance(target, watching: acted)
         var stableSince = Date()
         while Date() < deadline {
-            Thread.sleep(forTimeInterval: 0.05)
+            OwnApp.pause(tick)
             let now = Perception.glance(target, watching: acted)
             if now != glance { stableSince = Date(); glance = now }
             else if Date().timeIntervalSince(stableSince) >= still { break }
@@ -572,7 +613,7 @@ final class ToolRouter: ToolProvider, @unchecked Sendable {
         guard last?.digest != first?.digest else { return last }
         stableSince = Date()
         while Date() < deadline {
-            Thread.sleep(forTimeInterval: 0.05)
+            OwnApp.pause(tick)
             let now = try? Perception.snapshot(target, maxElements: 300)
             if now?.digest != last?.digest { stableSince = Date(); last = now }
             else if Date().timeIntervalSince(stableSince) >= still { break }
@@ -617,10 +658,24 @@ final class ToolRouter: ToolProvider, @unchecked Sendable {
 /// while the main thread writes for another deadlocks Pill. Never taken on the main thread.
 enum OwnApp {
     private static let lock = NSLock()
+    private static let holding = "pill.ownapp.holding"
     static func serially<T>(_ own: Bool, _ body: () -> T) -> T {
         guard own, !Thread.isMainThread else { return body() }
         lock.lock()
-        defer { lock.unlock() }
+        Thread.current.threadDictionary[holding] = true
+        defer { Thread.current.threadDictionary[holding] = nil; lock.unlock() }
         return body()
+    }
+
+    /// Sleeps without holding the lock (nothing is in flight while waiting), so tasks side by side
+    /// work while this one waits for its window to settle or a menu to open.
+    static func pause(_ seconds: TimeInterval) {
+        guard Thread.current.threadDictionary[holding] as? Bool == true else {
+            Thread.sleep(forTimeInterval: seconds)
+            return
+        }
+        lock.unlock()
+        Thread.sleep(forTimeInterval: seconds)
+        lock.lock()
     }
 }

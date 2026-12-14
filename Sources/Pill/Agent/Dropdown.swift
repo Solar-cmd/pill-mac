@@ -39,8 +39,34 @@ enum Dropdown {
     }
 
     static func cancel(_ menu: AXUIElement) { _ = Perception.perform(menu, kAXCancelAction) }
+
+    /// Waits up to `limit` for a dropdown's value to become `title`. Nil once it has (or when the
+    /// dropdown has no text value to check); otherwise the value it still shows.
+    static func waitForValue(of popup: AXUIElement, toBe title: String, limit: TimeInterval = 0.6) -> String? {
+        let deadline = Date().addingTimeInterval(limit)
+        var shown: String?
+        repeat {
+            guard let v = Perception.attr(popup, kAXValueAttribute) as? String else { return nil }
+            if v == title { return nil }
+            shown = v
+            Thread.sleep(forTimeInterval: 0.02)
+        } while Date() < deadline
+        return shown
+    }
+
+    static func waitForMenuToClose(of popup: AXUIElement, limit: TimeInterval = 0.5) {
+        let deadline = Date().addingTimeInterval(limit)
+        while openMenu(of: popup, limit: 0) != nil, Date() < deadline { Thread.sleep(forTimeInterval: 0.02) }
+    }
+
+    static func cancelIfOpen(_ popup: AXUIElement) {
+        if let m = openMenu(of: popup, limit: 0) { cancel(m) }
+    }
 }
 
+// A process shows one open menu at a time: a pick keeps the own-app lock from opening the menu
+// to its closing (its waits are plain sleeps, not OwnApp.pause), so tasks side by side don't
+// close each other's menus.
 extension ToolRouter {
     /// Opens the dropdown `el` and picks the item titled `wanted` (exact, then starts with, then contains).
     func choose(_ id: String, _ el: (info: ElementInfo, ref: AXUIElement), wanted: String, target t: AgentTarget,
@@ -95,8 +121,21 @@ extension ToolRouter {
         Dropdown.pressDetached(item)
         note.extra["method"] = "AXPress (menu)"
         note.extra["chose"] = titles[k]
+        // The press lands a moment later: wait for the dropdown to show it, so the next action
+        // (often Submit) sees the new value, and say so if it never does.
+        if let shown = Dropdown.waitForValue(of: el.ref, toBe: titles[k]) {
+            Dropdown.cancelIfOpen(el.ref)
+            return .error(ToolError("picked “\(titles[k])” in \(id) but it still shows “\(shown)”; observe and try again"))
+        }
+        // Apps act on a pick when its menu has finished closing: look after that.
+        Dropdown.waitForMenuToClose(of: el.ref)
         let after = settledLook(t, watching: el.ref)
-        var out: [String: Any] = ["clicked": id, "chose": titles[k], "method": "AXPress (menu)", "changed": Self.changes(before, after)]
+        // The menu may still be on its way out in `after`: its items aren't news.
+        var changed = Self.changes(before, after)
+        for key in ["appeared", "disappeared"] {
+            changed[key] = (changed[key] as? [String])?.filter { !$0.hasPrefix("MenuItem:") }
+        }
+        var out: [String: Any] = ["clicked": id, "chose": titles[k], "method": "AXPress (menu)", "changed": changed]
         if let v = Perception.attr(el.ref, kAXValueAttribute) as? String { out["value"] = v }
         if Dropdown.openMenu(of: el.ref, limit: 0) != nil { out["note"] = "the menu is still open; observe to see why" }
         return .json(out)

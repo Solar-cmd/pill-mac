@@ -46,7 +46,7 @@ final class AgentRunner {
     /// `modePrompt` is appended to the system prompt (what this kind of task may do).
     func start(goal: String?, tools: [String], modePrompt: String? = nil, model: String = "sonnet",
                resume sessionID: String? = nil, toolTimeoutMs: Int? = 60_000, mcpConfig: URL = AgentSession.configURL,
-               onEvent: @escaping (Event) -> Void) {
+               noDelay: Bool = false, onEvent: @escaping (Event) -> Void) {
         guard let path = ClaudeRunner.findClaude() else {
             onEvent(.failed("Couldn't find the claude CLI. Install Claude Code and sign in, then try again."))
             return
@@ -56,7 +56,7 @@ final class AgentRunner {
         var args = [
             "-p",
             "--model", model,
-            "--system-prompt", Self.systemPrompt + (modePrompt.map { "\n\n" + $0 } ?? ""),
+            "--system-prompt", Self.prompt(noDelay: noDelay) + (modePrompt.map { "\n\n" + $0 } ?? ""),
             "--tools", "",                                // no Bash, files, web or any built-in tool
             "--mcp-config", mcpConfig.path,
             "--strict-mcp-config",                        // ignore every other MCP server
@@ -93,6 +93,7 @@ final class AgentRunner {
             while let nl = buffer.firstIndex(of: 0x0A) {
                 let line = buffer.subdata(in: buffer.startIndex..<nl)
                 buffer.removeSubrange(buffer.startIndex...nl)
+                Self.trace(line)
                 guard let obj = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { continue }
                 for e in Self.events(from: obj) {
                     if case .finished = e { sawResult = true }
@@ -121,6 +122,26 @@ final class AgentRunner {
     }
 
     /// Gives a runner started without a message (warm) its task: events now go to `onEvent`.
+    /// Tests only: PILL_TRACE=<file> appends each line Claude streams, with the time it came.
+    private static let traceFile: FileHandle? = {
+        guard let path = ProcessInfo.processInfo.environment["PILL_TRACE"] else { return nil }
+        FileManager.default.createFile(atPath: path, contents: nil)
+        return FileHandle(forWritingAtPath: path)
+    }()
+    private static let traceLock = NSLock()
+    nonisolated static func trace(_ line: Data) {
+        guard let f = traceFile else { return }
+        let stamp = String(format: "%.3f ", Date().timeIntervalSince1970)
+        traceLock.lock(); f.write(Data(stamp.utf8) + line + Data([0x0A])); traceLock.unlock()
+    }
+
+    /// The base instructions; no-delay mode finishes with the last action instead of a turn later.
+    static func prompt(noDelay: Bool) -> String {
+        noDelay ? systemPrompt.replacingOccurrences(of: verifiedFinish, with: noDelayFinish) : systemPrompt
+    }
+    static let verifiedFinish = "When done (or stuck), call finish with what you actually verified."
+    static let noDelayFinish = "When done, call finish in the same response as your last action; when stuck, call finish with what's done."
+
     func adopt(_ goal: String, onEvent: @escaping (Event) -> Void) {
         handler.call = onEvent
         guard isWaiting else {   // it exited while the task was getting ready

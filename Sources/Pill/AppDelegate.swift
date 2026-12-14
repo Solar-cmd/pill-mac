@@ -35,6 +35,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var agent: AgentController!
     /// Tasks running beside the main one (see AppDelegate+Parallel).
     var sideAgents: [AgentController] = []
+    /// /nodelay with the demo open: side tasks with Claude already started, one per demo task.
+    var sideWarm: [AgentController] = []
+    var demoCloseWatch: NSObjectProtocol?
     /// Whose approval or question the pill shows, and the ones waiting their turn.
     var promptOwner: AgentController?
     var promptQueue: [(owner: AgentController, show: () -> Void)] = []
@@ -110,6 +113,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // /demo: its tasks run as /work pinned to the demo window, with the pill showing progress.
         state.onOpenDemo = { [weak self] in
             MainActor.assumeIsolated {
+                // /nodelay: Run all's first task shouldn't wait for Claude to start.
+                defer { if Settings.noDelay { self?.agent.prewarm(nonstop: true); self?.prewarmSideTasks() } }
                 DemoWindow.open { goal, nonstop in
                     guard let self else { return false }
                     self.agent.nonstopNext = nonstop
@@ -195,7 +200,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
                 DemoWindow.current?.onRunAllFinished = { text in DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { finish(text) } }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 600) { finish("timed out after 10 minutes") }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { DemoWindow.current?.runAll() }
+                // --parallel: Run all in parallel instead (give the ready Claudes a moment to start).
+                if CommandLine.arguments.contains("--parallel") {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 3) { DemoWindow.current?.runAllParallel() }
+                } else {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { DemoWindow.current?.runAll() }
+                }
             }
             return
         }
@@ -252,7 +262,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         keyCapture?.stop()
-        MainActor.assumeIsolated { agent?.stop(); agent?.dropWarm(); stopSideTasks() }
+        MainActor.assumeIsolated { agent?.stop(); agent?.dropWarm(); stopSideTasks(); dropSideWarm() }
         state.saveLastChat()
         state.claude.discardWarm()
         state.local.shutdown()
