@@ -16,7 +16,16 @@ extension AppState {
         guard isOnline else { error = "/work needs Claude, and you're offline."; return }
         guard onAgentTask?(mode, goal, lastTurnWasWork) == true else { error = "Claude is already working on something."; return }
         isLoading = true
+        workGoal = goal
         footnote = Settings.handsFree ? "Auto · Esc stops" : "Working · Esc stops"
+    }
+
+    /// A /work task's outcome goes into the conversation, so /last brings it back.
+    func recordWork(_ outcome: String) {
+        guard let goal = workGoal else { return }
+        workGoal = nil
+        history.append(Turn(user: "/work \(goal)", assistant: outcome))
+        saveLastChat()
     }
 
     /// The task's current step, shown as the answer line while it runs.
@@ -30,6 +39,7 @@ extension AppState {
         guard isLoading else { return }        // closed or replaced meanwhile
         isLoading = false
         lastTurnWasWork = true                 // a follow-up /work continues this task
+        recordWork(success ? text : "Didn't finish: \(text)")
         if success {
             answer = text
             footnote = "Done by Claude · /log shows each step"
@@ -91,6 +101,7 @@ extension AppState {
             onStopAgent?()
             isLoading = false
             lastTurnWasWork = true
+            recordWork("Stopped by you.")
             answer = ""
             error = "Stopped. Nothing more will happen."
             footnote = nil

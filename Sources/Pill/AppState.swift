@@ -54,6 +54,8 @@ final class AppState: ObservableObject {
     /// The previous turn in this conversation was a /work task (finished, failed or stopped),
     /// so the next /work continues its Claude session. Cleared by a plain ask and a new conversation.
     var lastTurnWasWork = false
+    /// The running /work task's goal, until its outcome is added to the conversation.
+    var workGoal: String?
     /// Stops a running agent task (a new message, closing the pill).
     var onStopAgent: (() -> Void)?
     /// Whether an agent task is running (Esc stops it instead of closing the pill).

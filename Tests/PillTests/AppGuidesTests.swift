@@ -49,3 +49,15 @@ import Testing
     #expect(BrowserTabs.found("google docs", in: ["Algebra 2 Semester 1 Final: Study Guide - Google Docs"]) == 0)
     #expect(BrowserTabs.found("penguin", in: ["Inbox (2,664) - Gmail"]) == nil)
 }
+
+@MainActor @Test func workTasksAreSavedInTheConversation() {
+    let s = AppState()
+    s.history = []
+    s.workGoal = "make the title bold"
+    s.recordWork("Made the title bold.")
+    #expect(s.history.last?.user == "/work make the title bold")
+    #expect(s.history.last?.assistant == "Made the title bold.")
+    #expect(s.workGoal == nil)
+    s.recordWork("again")                      // nothing running: nothing added
+    #expect(s.history.count == 1)
+}

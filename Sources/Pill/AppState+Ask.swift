@@ -58,9 +58,12 @@ extension AppState {
             return
         }
         history = turns
-        lastTurnWasWork = false
-        input = last.user
-        lastSubmitted = last.user
+        // A /work chat comes back with its tag, so a reply continues the task.
+        let workGoal = last.user.hasPrefix("/work ") ? String(last.user.dropFirst("/work ".count)) : nil
+        lastTurnWasWork = workGoal != nil
+        chip = workGoal == nil ? nil : "work"
+        input = workGoal ?? last.user
+        lastSubmitted = input
         answer = last.assistant
         isCommandOutput = false
         footnote = "Last chat · \(turns.count) message\(turns.count == 1 ? "" : "s")"
