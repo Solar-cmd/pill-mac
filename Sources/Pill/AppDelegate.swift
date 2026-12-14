@@ -37,6 +37,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         installEditMenu()
+        ClaudeRunner.resolveInBackground()   // the login-shell PATH lookup never runs on the main thread
         LocalRunner.killStrayServers()   // left over from a force-quit
         keyCapture = KeyCapture()
         keyCapture.onKeyDown = { [weak self] event in self?.handleKey(event) ?? false }
@@ -410,6 +411,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applySettings() {
         panel.apply(hideFromCapture: Settings.hideFromCapture, aboveEverything: Settings.aboveEverything)
+        state.refreshHints()
         MainActor.assumeIsolated { agent?.cursor.includeInCapture = Settings.cursorInCapture }
     }
 

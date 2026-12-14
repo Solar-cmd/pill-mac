@@ -21,10 +21,19 @@ final class ClaudeRunner {
     private var process: Process?
     private var generation = 0
 
+    private static let pathLock = NSLock()
     private static var cachedPath: String?
+    private static var lastMiss: Date?
+    private static var lookupInFlight = false
 
+    /// The `claude` binary: the cached hit, else a known install location. A login-shell
+    /// `PATH` lookup (slow) never runs on the main thread: there it is started in the
+    /// background and this returns nil until it lands; a miss is retried at most every 60 s.
     static func findClaude() -> String? {
-        if let p = cachedPath { return p }
+        pathLock.lock()
+        if let p = cachedPath { pathLock.unlock(); return p }
+        let missedRecently = lastMiss.map { Date().timeIntervalSince($0) < 60 } ?? false
+        pathLock.unlock()
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let candidates = [
             "\(home)/.local/bin/claude",
@@ -33,10 +42,28 @@ final class ClaudeRunner {
             "\(home)/.claude/local/claude",
         ]
         if let hit = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) {
-            cachedPath = hit
+            pathLock.lock(); cachedPath = hit; pathLock.unlock()
             return hit
         }
-        // Fall back to the user's login shell PATH.
+        if missedRecently { return nil }
+        if Thread.isMainThread {
+            resolveInBackground()
+            return nil
+        }
+        return shellLookup()
+    }
+
+    /// Start the login-shell lookup off the main thread (no-op if cached or already running).
+    static func resolveInBackground() {
+        pathLock.lock()
+        if cachedPath != nil || lookupInFlight { pathLock.unlock(); return }
+        lookupInFlight = true
+        pathLock.unlock()
+        DispatchQueue.global(qos: .utility).async { _ = shellLookup() }
+    }
+
+    private static func shellLookup() -> String? {
+        defer { pathLock.lock(); lookupInFlight = false; pathLock.unlock() }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/zsh")
         p.arguments = ["-lc", "command -v claude"]
@@ -47,10 +74,12 @@ final class ClaudeRunner {
         p.waitUntilExit()
         let s = String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        pathLock.lock(); defer { pathLock.unlock() }
         if !s.isEmpty, FileManager.default.isExecutableFile(atPath: s) {
             cachedPath = s
             return s
         }
+        lastMiss = Date()
         return nil
     }
 
