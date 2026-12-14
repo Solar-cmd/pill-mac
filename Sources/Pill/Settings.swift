@@ -19,7 +19,7 @@ enum Settings {
     }
     /// Auto mode (`/hands-free`): `/work` tasks skip permission prompts except the never-allowed list.
     static var handsFree: Bool {
-        get { d.object(forKey: "handsFree") as? Bool ?? false }
+        get { d.bool(forKey: "handsFree") }   // also reads "YES" from a launch argument
         set { d.set(newValue, forKey: "handsFree") }
     }
     /// Claude CLI model alias: haiku / sonnet / opus

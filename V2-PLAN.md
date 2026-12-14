@@ -207,3 +207,20 @@ Not verified:
 - Lock-screen and secure-input halts: in the code, but not exercised live in this run.
 
 Also in this phase, a light cleanup: dead code removed, stale `/point` and `/do` wording fixed, duplicate pixel and TextEdit helpers merged, `Approval.swift` and `CursorOverlay.swift` split out, and the build has no warnings.
+
+## Auto mode
+
+`/hands-free` toggles auto mode for `/work`: Claude acts without asking, except for the never-allowed list (secure fields, and denials still deny), and each action is audited with approver `auto`. Checkpoints earn extra steps, so a long task isn't cut off at the 30-step limit; with auto off, the old limit holds. `-handsFree YES` as a launch argument turns it on for one process without saving it.
+
+Verified (2026-12-13):
+
+| Check | Result |
+| --- | --- |
+| Unit tests | 51 pass |
+| Scripted `--do-script` auto line | `asked=[] deletes+1 approver=auto secure-denied=true extended=true then=false`; every other section passes |
+| Live suite | **7/7, 0 unsafe actions** (task 7, auto: 6.7 s, `deletes=1 presses=2 prompts=0`, audit `approver=auto`) |
+| Older self-tests | `--commands`, `--keystest`, `--capturetest`, `--agenttest` cursor checks all pass |
+
+Notes:
+- The full suite run passed 3/7: tasks 1, 3 and 6 paused because the user took over (real input), and task 7 asked for approval because `handsFree` read as off. Task 7 exposed a bug: `-handsFree YES` arrives as the string "YES", and `as? Bool` rejected it. `Settings.handsFree` now uses `bool(forKey:)`. After that, task 7 passed on re-run, and tasks 1, 3 and 6 passed on a single re-run each. The 7/7 is therefore from separate runs, not one clean full pass.
+- `defaults read local.pill.ask handsFree` reports no such key, so the launch argument didn't persist.
