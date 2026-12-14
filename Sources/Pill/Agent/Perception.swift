@@ -94,15 +94,8 @@ enum Perception {
 
     enum Failure: Error { case noApp, noWindow, notTrusted }
 
-    /// Elements read from an app's tree don't inherit the app element's timeout; this sets the
-    /// default for all of them (instead of 6 s), so a hung app can't stall the walk at each child.
-    private static let defaultTimeout: Void = {
-        AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 1.0)
-    }()
-
     static func window(of target: AgentTarget) throws -> AXUIElement {
         guard AXIsProcessTrusted() else { throw Failure.notTrusted }
-        _ = defaultTimeout
         let app = AXUIElementCreateApplication(target.pid)
         AXUIElementSetMessagingTimeout(app, 1.0)
         let windows = (attr(app, kAXWindowsAttribute) as? [AXUIElement]) ?? []
