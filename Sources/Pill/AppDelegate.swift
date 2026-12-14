@@ -102,6 +102,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         doubleShift.onTrigger = { [weak self] in self?.toggle() }
         doubleShift.start()
 
+        if let i = CommandLine.arguments.firstIndex(of: "--appmap"), i + 2 < CommandLine.arguments.count {
+            runAppMap(CommandLine.arguments[i + 1], out: CommandLine.arguments[i + 2])
+            return
+        }
         if let i = CommandLine.arguments.firstIndex(of: "--agentprobe"), i + 1 < CommandLine.arguments.count {
             runAgentProbe(CommandLine.arguments[i + 1])
             return
