@@ -26,3 +26,14 @@ import Testing
         #expect(p.contains("last resort: they wait until the user stops using the computer"))
     }
 }
+
+@Test func workPromptExplainsTheMouseActions() {
+    for auto in [false, true] {
+        let p = AgentMode.work.prompt(auto: auto)
+        #expect(p.contains("click with button \"right\""))
+        #expect(p.contains("drag to drag and drop"))
+        #expect(p.contains("hover for things that only show on hover"))
+        #expect(p.contains("Those use the pointer, so they also wait until the user stops using the computer"))
+        #expect(p.contains("try element, menu and key ways first"))
+    }
+}

@@ -65,6 +65,11 @@ enum AgentMode: String {
             finish. Prefer element IDs from observe; click by x,y only when there's no element (\(pointer)). \
             Clicks by x,y, double clicks, cmd/ctrl/option shortcuts and bringing an app forward are a \
             last resort: they wait until the user stops using the computer for a moment. \
+            For a context menu, click with button "right" (it opens in the background when the app \
+            allows it; click its items by ID). When nothing else does it: modifiers on click for \
+            cmd/shift/option/ctrl-click, hold_ms to press and hold, drag to drag and drop, hover for \
+            things that only show on hover. Those use the pointer, so they also wait until the user \
+            stops using the computer for a moment; try element, menu and key ways first. \
             To type, give the field's \
             element_id (or click the field first). After each action read the changed summary; \
             observe again only if you need new IDs. Use ask only when the goal is truly ambiguous. \
