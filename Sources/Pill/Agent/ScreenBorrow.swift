@@ -67,6 +67,9 @@ extension ToolRouter {
             return .error(ToolError("the user has been busy at the computer for \(Int(screenWaitLimit.rounded(.up))) s, so this step (which needs the screen) wasn't done; use an element_id way instead, or finish"))
         case .go, .wait: break
         }
+        // One task at a time has the screen: tasks running side by side take turns here.
+        ScreenTurn.lock.lock()
+        defer { ScreenTurn.lock.unlock() }
         let previous = DispatchQueue.main.sync { NSWorkspace.shared.frontmostApplication }
         // The user's window in the target app, if they're in that app (put back in front after).
         let userWindow = t.flatMap { t in
@@ -139,4 +142,9 @@ extension ToolRouter {
             while !isFront() && Date() < deadline { Thread.sleep(forTimeInterval: 0.03) }
         }
     }
+}
+
+/// Tasks running side by side borrow the screen (front window, pointer) one at a time.
+enum ScreenTurn {
+    static let lock = NSRecursiveLock()
 }

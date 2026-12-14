@@ -39,7 +39,8 @@ final class AgentRunner {
     /// `toolTimeoutMs` nil keeps the CLI's own MCP tool timeout (used by the probes).
     /// `modePrompt` is appended to the system prompt (what this kind of task may do).
     func start(goal: String, tools: [String], modePrompt: String? = nil, model: String = "sonnet",
-               resume sessionID: String? = nil, toolTimeoutMs: Int? = 60_000, onEvent: @escaping (Event) -> Void) {
+               resume sessionID: String? = nil, toolTimeoutMs: Int? = 60_000, mcpConfig: URL = AgentSession.configURL,
+               onEvent: @escaping (Event) -> Void) {
         guard let path = ClaudeRunner.findClaude() else {
             onEvent(.failed("Couldn't find the claude CLI. Install Claude Code and sign in, then try again."))
             return
@@ -51,7 +52,7 @@ final class AgentRunner {
             "--model", model,
             "--system-prompt", Self.systemPrompt + (modePrompt.map { "\n\n" + $0 } ?? ""),
             "--tools", "",                                // no Bash, files, web or any built-in tool
-            "--mcp-config", AgentSession.configURL.path,
+            "--mcp-config", mcpConfig.path,
             "--strict-mcp-config",                        // ignore every other MCP server
             "--allowedTools", tools.map { "mcp__\(MCPProtocol.serverName)__\($0)" }.joined(separator: ","),
             "--setting-sources", "",                      // ignore the user's settings and hooks

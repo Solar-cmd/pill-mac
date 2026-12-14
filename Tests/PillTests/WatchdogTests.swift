@@ -216,3 +216,16 @@ private func backspaces(_ steps: [TypingStep]) -> Int {
     guard case .failure = spec.validate(["steps": [["tool": "app", "action": "quit"]]]) else { Issue.record("app must not be a step"); return }
     guard case .success = spec.validate(["steps": [["tool": "click", "element_id": "e3"]]]) else { Issue.record("click is a step"); return }
 }
+
+@Test func workStartsFastAndEscalatesToTheChosenModel() {
+    #expect(ModelRouting.fast == "haiku")
+    #expect(ModelRouting.strong("opus") == "opus")
+    #expect(ModelRouting.strong("sonnet") == "sonnet")
+    #expect(ModelRouting.strong("haiku") == "sonnet")      // escalating never stays on the fast model
+}
+
+@Test func sideTaskConfigsAreCleanedUpByPid() {
+    let names = ["agent-mcp-100.json", "agent-mcp-100-3.json", "agent-mcp-200-1.json", "other.json"]
+    let stale = AgentSession.staleConfigs(names) { $0 == 200 }
+    #expect(stale == ["agent-mcp-100.json", "agent-mcp-100-3.json"])
+}

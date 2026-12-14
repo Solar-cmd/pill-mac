@@ -60,6 +60,8 @@ final class AppState: ObservableObject {
     var refusedLocalWork: (mode: AgentMode, goal: String)?
     /// Stops a running agent task (a new message, closing the pill).
     var onStopAgent: (() -> Void)?
+    /// The user stopped everything (Esc on a running task, /stop): side tasks too.
+    var onStopAll: (() -> Void)?
     var onOpenDemo: (() -> Void)?
     /// Whether an agent task is running (Esc stops it instead of closing the pill).
     var agentRunning: () -> Bool = { false }

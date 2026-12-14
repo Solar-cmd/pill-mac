@@ -109,6 +109,7 @@ extension AppState {
         if answerPrompt(escape: true) { return }
         if agentRunning() {
             onStopAgent?()
+            onStopAll?()
             isLoading = false
             lastTurnWasWork = true
             recordWork("Stopped by you.")

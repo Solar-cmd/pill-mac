@@ -6,6 +6,13 @@ import Foundation
 final class AgentSession {
     let router = ToolRouter()
     private(set) var server: MCPServer!
+    /// This session's CLI config: the process's usual file, or, while another session in this
+    /// Pill holds that one (tasks running side by side), a file of its own.
+    private(set) var configURL = AgentSession.configURL
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var baseInUse = false
+    nonisolated(unsafe) private static var counter = 0
+    private var holdsBase = false
 
     static var supportDirectory: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -21,8 +28,10 @@ final class AgentSession {
     /// killed never removed its own): names like `agent-mcp-<pid>.json` whose pid isn't alive.
     static func staleConfigs(_ names: [String], isRunning: (pid_t) -> Bool) -> [String] {
         names.filter { name in
+            // agent-mcp-<pid>.json, or agent-mcp-<pid>-<n>.json for a task running beside another.
             guard name.hasPrefix("agent-mcp-"), name.hasSuffix(".json"),
-                  let pid = pid_t(name.dropFirst("agent-mcp-".count).dropLast(".json".count)), pid > 0 else { return false }
+                  let pid = pid_t(name.dropFirst("agent-mcp-".count).dropLast(".json".count).split(separator: "-").first ?? ""),
+                  pid > 0 else { return false }
             return !isRunning(pid)
         }
     }
@@ -42,10 +51,16 @@ final class AgentSession {
         Self.removeStaleConfigs()
         server = MCPServer(tools: router)
         try await server.start()
-        try server.writeConfig(to: Self.configURL)
+        configURL = Self.lock.withLock {
+            if !Self.baseInUse { Self.baseInUse = true; holdsBase = true; return Self.configURL }
+            Self.counter += 1
+            return Self.supportDirectory.appendingPathComponent("agent-mcp-\(ProcessInfo.processInfo.processIdentifier)-\(Self.counter).json")
+        }
+        try server.writeConfig(to: configURL)
     }
 
     func stop() {
         server?.stop()
+        if holdsBase { Self.lock.withLock { Self.baseInUse = false }; holdsBase = false }
     }
 }

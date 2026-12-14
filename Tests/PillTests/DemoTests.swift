@@ -92,3 +92,20 @@ private struct Driver {
     #expect(DemoWindow.clock(134) == "2:14.0")
     #expect(DemoWindow.clock(-1) == "0:00.0")
 }
+
+@MainActor @Test func demoLogAddsCapsAndClears() {
+    let log = DemoLog.shared
+    log.clear()
+    var changes = 0
+    log.onChange = { changes += 1 }
+    log.add("hello", task: "Form")
+    #expect(log.lines.count == 1)
+    #expect(log.lines[0].contains("[Form] hello"))
+    for i in 0..<2100 { log.add("line \(i)") }
+    #expect(log.lines.count == 2000)
+    #expect(log.lines.last?.hasSuffix("line 2099") == true)
+    log.clear()
+    #expect(log.lines.isEmpty)
+    #expect(changes == 2102)
+    log.onChange = nil
+}

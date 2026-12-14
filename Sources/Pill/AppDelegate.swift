@@ -33,6 +33,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var releasesKeysOnClick = false
     /// Claude's cursor and agent tasks (/work). Main-thread only, like everything here.
     var agent: AgentController!
+    /// Tasks running beside the main one (see AppDelegate+Parallel).
+    var sideAgents: [AgentController] = []
+    /// Whose approval or question the pill shows, and the ones waiting their turn.
+    var promptOwner: AgentController?
+    var promptQueue: [(owner: AgentController, show: () -> Void)] = []
     /// While borrowing keys: watches for a password field turning on secure input.
     var secureInputTimer: Timer?
     static let secureInputNote = "A password field has secure input on, so Pill took the keyboard this time. Click back into your app when you're done."
@@ -69,15 +74,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             // An approval or question takes the keyboard back (without focus), so ↩ and ⎋ answer
             // it even after Claude brought another app forward or you clicked elsewhere.
-            agent.onApproval = { [weak self] approval, _ in self?.reclaimKeys(); self?.state.showApproval(approval) }
-            agent.onQuestion = { [weak self] question, _ in self?.reclaimKeys(); self?.state.showQuestion(question) }
-            agent.onPromptCleared = { [weak self] in self?.state.prompt = nil }
+            agent.onApproval = { [weak self] approval, _ in
+                guard let self else { return }
+                self.showPrompt(from: self.agent) { self.state.showApproval(approval) }
+            }
+            agent.onQuestion = { [weak self] question, _ in
+                guard let self else { return }
+                self.showPrompt(from: self.agent) { self.state.showQuestion(question) }
+            }
+            agent.onPromptCleared = { [weak self] in
+                guard let self else { return }
+                self.promptQueue.removeAll { $0.owner === self.agent }
+                if self.promptOwner === self.agent || self.promptOwner == nil { self.promptAnswered() }
+            }
+            agent.onEscalate = { text in DemoLog.post(text, task: "Pill") }
             agent.pillHasKeys = { [weak self] in self?.pillHasKeys ?? false }
             agent.onPaused = { [weak self] paused in self?.state.agentPaused(paused) }
             agent.onProgress = { [weak self] step, limit in self?.state.agentProgress(step, of: limit) }
         }
         state.onAgentTask = { [weak self] mode, goal, followUp in
-            MainActor.assumeIsolated { self?.agent.start(mode, goal: goal, followUp: followUp) ?? false }
+            MainActor.assumeIsolated {
+                guard let self else { return false }
+                // /parallel on and a task already running: this one goes beside it.
+                if mode == .work, self.agent.isRunning, Settings.parallel {
+                    let started = self.startSideTask(goal: goal) { [weak self] text, success in
+                        MainActor.assumeIsolated {
+                            guard let self, !self.state.isLoading else { return }
+                            self.state.answer = (success ? "Side task done: " : "Side task not done: ") + text
+                        }
+                    }
+                    if started != nil {
+                        DispatchQueue.main.async { self.state.agentDone("Started beside the other task. /stop stops all.", success: true) }
+                    }
+                    return started != nil
+                }
+                return self.agent.start(mode, goal: goal, followUp: followUp)
+            }
         }
         state.onStopAgent = { [weak self] in
             MainActor.assumeIsolated {
@@ -99,10 +131,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self.agent.target = normal
                     self.agent.nonstopNext = false
                     return self.state.isLoading
+                } onRunSide: { [weak self] goal, windowTitle, label, done in
+                    guard let self else { return false }
+                    return self.startSideTask(goal: goal, target: AgentTarget(pid: getpid(), windowTitle: windowTitle),
+                                              nonstop: true, label: label) { text, _ in
+                        done(text.hasPrefix("Stopped"))
+                    } != nil
                 }
             }
         }
-        state.agentRunning = { [weak self] in MainActor.assumeIsolated { self?.agent.isRunning ?? false } }
+        // Esc on a running task and /stop: side tasks stop too (a fresh pill never stops them).
+        state.onStopAll = { [weak self] in
+            MainActor.assumeIsolated {
+                DemoWindow.current?.parallel?.stopAll()
+                self?.stopSideTasks()
+            }
+        }
+        state.agentRunning = { [weak self] in
+            MainActor.assumeIsolated { (self?.agent.isRunning ?? false) || (self?.runningSideTasks ?? 0) > 0 }
+        }
         state.onResumeAgent = { [weak self] in
             MainActor.assumeIsolated {
                 guard let agent = self?.agent else { return "Not ready." }
@@ -110,8 +157,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return agent.resume()
             }
         }
-        state.onApprovalAnswer = { [weak self] a in MainActor.assumeIsolated { self?.agent.answerApproval(a) } }
-        state.onQuestionAnswer = { [weak self] t in MainActor.assumeIsolated { self?.agent.answerQuestion(t) } }
+        // Answers go to the task whose prompt is showing; then the next waiting prompt shows.
+        state.onApprovalAnswer = { [weak self] a in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                (self.promptOwner ?? self.agent).answerApproval(a)
+                self.promptAnswered()
+            }
+        }
+        state.onQuestionAnswer = { [weak self] t in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                (self.promptOwner ?? self.agent).answerQuestion(t)
+                self.promptAnswered()
+            }
+        }
 
         host = NSHostingView(rootView: PillView(state: state) { [weak self] size in
             self?.pillSize = size

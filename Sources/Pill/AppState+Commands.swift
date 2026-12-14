@@ -27,6 +27,7 @@ extension AppState {
             .init(name: "top", args: "", help: "stay above everything" + mark(Settings.aboveEverything)),
             .init(name: "cursor", args: "", help: "Claude's cursor in screen sharing" + mark(Settings.cursorInCapture)),
             .init(name: "hands-free", args: "", help: "auto mode: /work without asking" + mark(Settings.handsFree)),
+            .init(name: "parallel", args: "", help: "/work tasks side by side" + mark(Settings.parallel)),
             .init(name: "allow", args: "", help: "actions you always allow · \(AllowRules.all.count)"),
             .init(name: "grant", args: "", help: "permissions Claude needs"),
             .init(name: "log", args: "", help: "what Claude did last task"),
@@ -138,6 +139,7 @@ extension AppState {
         case "stop":
             if agentRunning() {
                 onStopAgent?()
+                onStopAll?()
                 answer = "Stopped. Nothing more will happen."
             } else {
                 answer = "Claude isn't doing anything right now."
@@ -201,6 +203,14 @@ extension AppState {
             Settings.aboveEverything = v
             onSettingsChanged?()
             answer = v ? "Staying above everything (screen-saver level)." : "Floating above normal windows only."
+        case "parallel":
+            guard let v = onOff(Settings.parallel) else {
+                answer = "Side by side is \(Settings.parallel ? "on" : "off"). /parallel on or /parallel off changes it."
+                return
+            }
+            Settings.parallel = v
+            answer = v ? "Side by side is on: a /work while another task runs starts beside it (up to 5). Each works in its own window; they take turns when one needs the screen. /stop stops all."
+                       : "Side by side is off: one /work task at a time."
         case "hands-free":
             guard let v = onOff(Settings.handsFree) else {   // unknown argument: say where it stands, change nothing
                 answer = "Auto mode is \(Settings.handsFree ? "on" : "off"). /hands-free on or /hands-free off changes it."

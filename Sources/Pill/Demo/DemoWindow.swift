@@ -8,44 +8,54 @@ final class DemoWindow: NSWindow {
     static let title = "Pill Demo"
     /// The open demo window, if /demo was used.
     private(set) static var current: DemoWindow?
-    static func open(onRun: @escaping (_ goal: String, _ nonstop: Bool) -> Bool) {
+    static func open(onRun: @escaping (_ goal: String, _ nonstop: Bool) -> Bool, onRunSide: @escaping SideRun) {
         let w = current ?? DemoWindow()
         current = w
         w.onRun = onRun
+        w.onRunSide = onRunSide
         NSApp.activate(ignoringOtherApps: true)
         w.makeKeyAndOrderFront(nil)
     }
 
     /// Starts /work on a goal in this window; true if it started.
     var onRun: ((_ goal: String, _ nonstop: Bool) -> Bool)?
+    /// Starts a task beside others (Run all in parallel), in the window titled `windowTitle`;
+    /// `done` gets whether it was stopped. False if it couldn't start (too many running).
+    typealias SideRun = (_ goal: String, _ windowTitle: String, _ label: String, _ done: @escaping (_ stopped: Bool) -> Void) -> Bool
+    var onRunSide: SideRun?
+    /// Run all in parallel: task windows open, tasks waiting their turn.
+    var parallel: DemoParallel?
 
     private(set) var index = 0
-    private var screens: [DemoScreen] = DemoScreens.all()
-    private(set) var results: [Int: (pass: Bool, seconds: Int)] = [:]
+    var screens: [DemoScreen] = DemoScreens.all()
+    var results: [Int: (pass: Bool, seconds: Int)] = [:]
     private var runningIndex: Int?
-    private var runStarted = Date()
+    var runStarted = Date()
     private var runningAll = false
 
     private let picker = NSPopUpButton()
     private let taskLabel = NSTextField(wrappingLabelWithString: "")
-    private let resultLabel = NSTextField(labelWithString: "")
+    let resultLabel = NSTextField(labelWithString: "")
     private let scoreLabel = NSTextField(labelWithString: "")
-    private let body = NSView()
+    let body = NSView()
     /// Stopwatch: this task's time while Claude works, and the whole Run all's.
-    private let stopwatch = NSTextField(labelWithString: "0:00.0")
+    let stopwatch = NSTextField(labelWithString: "0:00.0")
     private let totalWatch = NSTextField(labelWithString: "")
     private var ticker: Timer?
-    private var runAllStarted: Date?
+    var runAllStarted: Date?
     /// The toolbar's controls, disabled while Claude works so it can't change task or reset.
-    private var topControls: [NSControl] = []
+    var topControls: [NSControl] = []
+    /// The log sidebar (below the stopwatch, right of the task screen).
+    private let logView = NSTextView()
+    private let logScroll = NSScrollView()
 
     init() {
-        super.init(contentRect: NSRect(x: 0, y: 0, width: 1080, height: 600),
+        super.init(contentRect: NSRect(x: 0, y: 0, width: 1400, height: 720),
                    styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
         title = Self.title
         isReleasedWhenClosed = false
         acceptsMouseMovedEvents = true   // so the pill can follow the pointer over this window
-        minSize = NSSize(width: 960, height: 520)
+        minSize = NSSize(width: 1300, height: 640)
 
         picker.target = self
         picker.action = #selector(picked)
@@ -53,9 +63,10 @@ final class DemoWindow: NSWindow {
         let next = NSButton(title: "Next", target: self, action: #selector(nextTask))
         let run = NSButton(title: "Run with Claude", target: self, action: #selector(runOne))
         let runAll = NSButton(title: "Run all nonstop", target: self, action: #selector(runEvery))
+        let runParallel = NSButton(title: "Run all in parallel", target: self, action: #selector(runAllParallel))
         let check = NSButton(title: "Check", target: self, action: #selector(checkNow))
         let reset = NSButton(title: "Reset", target: self, action: #selector(resetTask))
-        topControls = [picker, prev, next, run, runAll, check, reset]
+        topControls = [picker, prev, next, run, runAll, runParallel, check, reset]
         stopwatch.font = .monospacedDigitSystemFont(ofSize: 40, weight: .regular)
         totalWatch.font = .monospacedDigitSystemFont(ofSize: 20, weight: .regular)
         let watchTitle = NSTextField(labelWithString: "Stopwatch")
@@ -63,7 +74,7 @@ final class DemoWindow: NSWindow {
         side.orientation = .vertical
         side.alignment = .leading
         side.translatesAutoresizingMaskIntoConstraints = false
-        let top = NSStackView(views: [picker, prev, next, run, runAll, check, reset, scoreLabel])
+        let top = NSStackView(views: [picker, prev, next, run, runAll, runParallel, check, reset, scoreLabel])
         taskLabel.isSelectable = true
         taskLabel.preferredMaxLayoutWidth = 720
         body.translatesAutoresizingMaskIntoConstraints = false
@@ -72,16 +83,55 @@ final class DemoWindow: NSWindow {
         stack.alignment = .leading
         stack.edgeInsets = NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
         contentView = stack
-        // The stopwatch sits in the blank space right of the task's screen.
+        // The stopwatch and the log sit in a column right of the task's screen.
+        let logHeading = NSTextField(labelWithString: "Log")
+        let clearLog = NSButton(title: "Clear log", target: self, action: #selector(clearLogTapped))
+        logView.isEditable = false
+        logView.isSelectable = true
+        logView.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+        logView.isVerticallyResizable = true
+        logView.isHorizontallyResizable = false
+        logView.autoresizingMask = [.width]
+        logView.textContainer?.widthTracksTextView = true
+        logView.setAccessibilityLabel("Log")
+        logScroll.documentView = logView
+        logScroll.hasVerticalScroller = true
+        logScroll.borderType = .bezelBorder
+        logScroll.translatesAutoresizingMaskIntoConstraints = false
+        let logHeader = NSStackView(views: [logHeading, clearLog])
+        logHeader.orientation = .horizontal
+        logHeader.translatesAutoresizingMaskIntoConstraints = false
         stack.addSubview(side)
+        stack.addSubview(logHeader)
+        stack.addSubview(logScroll)
         NSLayoutConstraint.activate([
-            body.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -24 - 300),
+            body.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -24 - 380),
             side.topAnchor.constraint(equalTo: body.topAnchor, constant: 4),
             side.leadingAnchor.constraint(equalTo: body.trailingAnchor, constant: 16),
-            side.widthAnchor.constraint(equalToConstant: 280),
+            side.widthAnchor.constraint(equalToConstant: 360),
+            logHeader.topAnchor.constraint(equalTo: side.bottomAnchor, constant: 16),
+            logHeader.leadingAnchor.constraint(equalTo: side.leadingAnchor),
+            logScroll.topAnchor.constraint(equalTo: logHeader.bottomAnchor, constant: 6),
+            logScroll.leadingAnchor.constraint(equalTo: side.leadingAnchor),
+            logScroll.trailingAnchor.constraint(equalTo: side.trailingAnchor),
+            logScroll.bottomAnchor.constraint(equalTo: stack.bottomAnchor, constant: -12),
+            logScroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 120),
         ])
+        DemoLog.shared.onChange = { [weak self] in self?.refreshLog() }
+        refreshLog()
         show(0)
         center()
+    }
+
+    // MARK: Log
+
+    @objc private func clearLogTapped() { DemoLog.shared.clear() }
+
+    private func refreshLog() {
+        let clip = logScroll.contentView
+        let atBottom = clip.bounds.maxY >= logView.frame.height - 8
+        logView.string = DemoLog.shared.lines.joined(separator: "\n")
+        if atBottom { logView.scrollToEndOfDocument(nil) }
     }
 
     // MARK: Screens
@@ -131,6 +181,7 @@ final class DemoWindow: NSWindow {
 
     @objc private func runEvery() {
         runAllStarted = Date()
+        DemoLog.shared.add("Run all started (\(screens.count) tasks)")
         results = [:]
         screens = DemoScreens.all()
         runningAll = true
@@ -143,6 +194,7 @@ final class DemoWindow: NSWindow {
         runStarted = Date()
         startTicking()
         resultLabel.stringValue = "Claude is working on this… (Esc in the pill stops it)"
+        DemoLog.shared.add("Task started: \(screens[i].name) (\(screens[i].level)) - \(screens[i].task)", task: screens[i].name)
         let goal = "In the \"\(Self.title)\" window: \(screens[i].task) Use only the controls below the task line."
         topControls.forEach { $0.isEnabled = false }
         if onRun?(goal, runningAll) != true {
@@ -151,6 +203,7 @@ final class DemoWindow: NSWindow {
             runningIndex = nil
             runningAll = false
             resultLabel.stringValue = "Couldn't start Claude (is a task already running, or local mode on?)"
+            DemoLog.shared.add("Couldn't start Claude (task already running, or local mode on?)", task: screens[i].name)
         }
     }
 
@@ -164,9 +217,13 @@ final class DemoWindow: NSWindow {
         stopwatch.stringValue = Self.clock(took)
         let (pass, why) = screens[i].check()
         results[i] = (pass, Int(Date().timeIntervalSince(runStarted)))
+        DemoLog.shared.add((stopped ? "Task stopped. " : "") + "Graded: \(pass ? "PASS" : "FAIL")" + (pass ? "" : " - \(why)") + " in \(Self.clock(took))", task: screens[i].name)
         show(i)
         resultLabel.stringValue = (pass ? "Passed" : "Not passed: \(why)") + " · " + Self.clock(Double(results[i]!.seconds))
-        guard runningAll, !stopped else { runningAll = false; runAllStarted = nil; return }
+        guard runningAll, !stopped else {
+            if runningAll { DemoLog.shared.add("Run all stopped at task \(i + 1) (\(results.values.filter(\.pass).count)/\(screens.count) passed so far)") }
+            runningAll = false; runAllStarted = nil; return
+        }
         if i + 1 < screens.count {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.start(i + 1) }
         } else {
@@ -174,11 +231,12 @@ final class DemoWindow: NSWindow {
             runAllStarted = nil
             let passed = results.values.filter(\.pass).count
             let total = results.values.map(\.seconds).reduce(0, +)
+            DemoLog.shared.add("Run all finished: \(passed)/\(screens.count) passed in \(total / 60)m \(total % 60)s")
             resultLabel.stringValue = "Run all finished: \(passed)/\(screens.count) passed in \(total / 60)m \(total % 60)s"
         }
     }
 
-    private func startTicking() {
+    func startTicking() {
         ticker?.invalidate()
         let t = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
@@ -188,7 +246,7 @@ final class DemoWindow: NSWindow {
         tick()
     }
 
-    private func stopTicking() {
+    func stopTicking() {
         ticker?.invalidate()
         ticker = nil
     }
