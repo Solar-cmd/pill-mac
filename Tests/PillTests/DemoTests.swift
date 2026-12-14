@@ -86,3 +86,9 @@ private struct Driver {
     d.set("Answer", "1890, Marit Solberg"); d.press("Submit answer")
     #expect(s.check().1.contains("blog"))
 }
+
+@MainActor @Test func demoStopwatchFormat() {
+    #expect(DemoWindow.clock(7.34) == "0:07.3")
+    #expect(DemoWindow.clock(134) == "2:14.0")
+    #expect(DemoWindow.clock(-1) == "0:00.0")
+}

@@ -88,13 +88,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // /demo: its tasks run as /work pinned to the demo window, with the pill showing progress.
         state.onOpenDemo = { [weak self] in
             MainActor.assumeIsolated {
-                DemoWindow.open { goal in
+                DemoWindow.open { goal, nonstop in
                     guard let self else { return false }
+                    self.agent.nonstopNext = nonstop
                     self.present(focus: false)
                     let normal = self.agent.target
                     self.agent.target = { AgentTarget(pid: getpid(), windowTitle: DemoWindow.title) }
                     self.state.startAgent(.work, goal: goal)
                     self.agent.target = normal
+                    self.agent.nonstopNext = false
                     return self.state.isLoading
                 }
             }

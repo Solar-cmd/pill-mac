@@ -129,7 +129,7 @@ extension AppState {
             }
         case "demo":
             onOpenDemo?()
-            answer = "Opened the demo: 10 fake tasks, easy to hard. Press Run with Claude on one, or Run all for a score."
+            answer = "Opened the demo: 10 fake tasks, easy to hard, each timed. Run with Claude does one; Run all nonstop does all 10 without asking you anything."
         case "hide":
             let v = onOff(Settings.hideFromCapture) ?? !Settings.hideFromCapture
             Settings.hideFromCapture = v

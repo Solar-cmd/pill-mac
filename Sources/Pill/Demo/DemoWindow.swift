@@ -8,7 +8,7 @@ final class DemoWindow: NSWindow {
     static let title = "Pill Demo"
     /// The open demo window, if /demo was used.
     private(set) static var current: DemoWindow?
-    static func open(onRun: @escaping (String) -> Bool) {
+    static func open(onRun: @escaping (_ goal: String, _ nonstop: Bool) -> Bool) {
         let w = current ?? DemoWindow()
         current = w
         w.onRun = onRun
@@ -17,7 +17,7 @@ final class DemoWindow: NSWindow {
     }
 
     /// Starts /work on a goal in this window; true if it started.
-    var onRun: ((String) -> Bool)?
+    var onRun: ((_ goal: String, _ nonstop: Bool) -> Bool)?
 
     private(set) var index = 0
     private var screens: [DemoScreen] = DemoScreens.all()
@@ -31,6 +31,11 @@ final class DemoWindow: NSWindow {
     private let resultLabel = NSTextField(labelWithString: "")
     private let scoreLabel = NSTextField(labelWithString: "")
     private let body = NSView()
+    /// Stopwatch: this task's time while Claude works, and the whole Run all's.
+    private let stopwatch = NSTextField(labelWithString: "This task ⏱ 0:00.0")
+    private let totalWatch = NSTextField(labelWithString: "")
+    private var ticker: Timer?
+    private var runAllStarted: Date?
     /// The toolbar's controls, disabled while Claude works so it can't change task or reset.
     private var topControls: [NSControl] = []
 
@@ -47,11 +52,16 @@ final class DemoWindow: NSWindow {
         let prev = NSButton(title: "Previous", target: self, action: #selector(previous))
         let next = NSButton(title: "Next", target: self, action: #selector(nextTask))
         let run = NSButton(title: "Run with Claude", target: self, action: #selector(runOne))
-        let runAll = NSButton(title: "Run all", target: self, action: #selector(runEvery))
+        let runAll = NSButton(title: "Run all nonstop", target: self, action: #selector(runEvery))
         let check = NSButton(title: "Check", target: self, action: #selector(checkNow))
         let reset = NSButton(title: "Reset", target: self, action: #selector(resetTask))
         topControls = [picker, prev, next, run, runAll, check, reset]
-        let top = NSStackView(views: [picker, prev, next, run, runAll, check, reset, scoreLabel])
+        stopwatch.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
+        totalWatch.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
+        let side = NSStackView(views: [stopwatch, totalWatch])
+        side.orientation = .vertical
+        side.alignment = .trailing
+        let top = NSStackView(views: [picker, prev, next, run, runAll, check, reset, scoreLabel, side])
         taskLabel.isSelectable = true
         taskLabel.preferredMaxLayoutWidth = 720
         body.translatesAutoresizingMaskIntoConstraints = false
@@ -71,13 +81,13 @@ final class DemoWindow: NSWindow {
         index = max(0, min(screens.count - 1, i))
         picker.removeAllItems()
         for (n, s) in screens.enumerated() {
-            let mark = results[n].map { $0.pass ? " ✓" : " ✗" } ?? ""
+            let mark = results[n].map { ($0.pass ? " ✓ " : " ✗ ") + Self.clock(Double($0.seconds)) } ?? ""
             picker.addItem(withTitle: "\(n + 1). \(s.name) (\(s.level))\(mark)")
         }
         picker.selectItem(at: index)
         let s = screens[index]
         taskLabel.stringValue = "Task: " + s.task
-        resultLabel.stringValue = results[index].map { $0.pass ? "Passed" : "Not passed" } ?? ""
+        resultLabel.stringValue = results[index].map { ($0.pass ? "Passed" : "Not passed") + " in " + Self.clock(Double($0.seconds)) } ?? ""
         body.subviews.forEach { $0.removeFromSuperview() }
         let v = s.view
         v.translatesAutoresizingMaskIntoConstraints = false
@@ -110,6 +120,7 @@ final class DemoWindow: NSWindow {
     @objc private func runOne() { runningAll = false; start(index) }
 
     @objc private func runEvery() {
+        runAllStarted = Date()
         results = [:]
         screens = DemoScreens.all()
         runningAll = true
@@ -120,11 +131,13 @@ final class DemoWindow: NSWindow {
         show(i)
         runningIndex = i
         runStarted = Date()
+        startTicking()
         resultLabel.stringValue = "Claude is working on this… (Esc in the pill stops it)"
         let goal = "In the \"\(Self.title)\" window: \(screens[i].task) Use only the controls below the task line."
         topControls.forEach { $0.isEnabled = false }
-        if onRun?(goal) != true {
+        if onRun?(goal, runningAll) != true {
             topControls.forEach { $0.isEnabled = true }
+            stopTicking()
             runningIndex = nil
             runningAll = false
             resultLabel.stringValue = "Couldn't start Claude (is a task already running, or local mode on?)"
@@ -136,19 +149,49 @@ final class DemoWindow: NSWindow {
         guard let i = runningIndex else { return }
         runningIndex = nil
         topControls.forEach { $0.isEnabled = true }
+        let took = Date().timeIntervalSince(runStarted)
+        stopTicking()
+        stopwatch.stringValue = "This task ⏱ " + Self.clock(took)
         let (pass, why) = screens[i].check()
         results[i] = (pass, Int(Date().timeIntervalSince(runStarted)))
         show(i)
         resultLabel.stringValue = (pass ? "Passed" : "Not passed: \(why)") + " · \(results[i]!.seconds) s"
-        guard runningAll, !stopped else { runningAll = false; return }
+        guard runningAll, !stopped else { runningAll = false; runAllStarted = nil; return }
         if i + 1 < screens.count {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.start(i + 1) }
         } else {
             runningAll = false
+            runAllStarted = nil
             let passed = results.values.filter(\.pass).count
             let total = results.values.map(\.seconds).reduce(0, +)
             resultLabel.stringValue = "Run all finished: \(passed)/\(screens.count) passed in \(total / 60)m \(total % 60)s"
         }
+    }
+
+    private func startTicking() {
+        ticker?.invalidate()
+        let t = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tick() }
+        }
+        RunLoop.main.add(t, forMode: .common)   // keeps running while a menu is open
+        ticker = t
+        tick()
+    }
+
+    private func stopTicking() {
+        ticker?.invalidate()
+        ticker = nil
+    }
+
+    private func tick() {
+        stopwatch.stringValue = "This task ⏱ " + Self.clock(Date().timeIntervalSince(runStarted))
+        totalWatch.stringValue = runAllStarted.map { "All tasks ⏱ " + Self.clock(Date().timeIntervalSince($0)) } ?? ""
+    }
+
+    /// 0:07.3 / 2:14.0
+    static func clock(_ s: Double) -> String {
+        let t = max(0, s)
+        return String(format: "%d:%04.1f", Int(t) / 60, t.truncatingRemainder(dividingBy: 60))
     }
 
     /// For tests: the screen at `i`.

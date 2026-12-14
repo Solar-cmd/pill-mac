@@ -99,6 +99,10 @@ final class AgentController {
     private var session: AgentSession?
     private var runner: AgentRunner?
     private(set) var isRunning = false
+    /// Set before start for the next task only: auto mode, and Claude's questions go unanswered
+    /// (it decides itself). The demo's Run all uses it; everything there is fake.
+    var nonstopNext = false
+    private var taskNonstop = false
 
     /// The app the task is about. Read once when the task starts, so switching apps
     /// mid-task doesn't change what Claude is looking at.
@@ -237,7 +241,7 @@ final class AgentController {
         }
         session.router.askUser = { [weak self] question, reply in
             MainActor.assumeIsolated {
-                guard let self, self.isRunning else { reply(nil); return }
+                guard let self, self.isRunning, !self.taskNonstop else { reply(nil); return }
                 self.pendingQuestion = reply
                 self.onQuestion?(question) { [weak self] answer in
                     self?.pendingQuestion = nil
@@ -254,7 +258,10 @@ final class AgentController {
         }
         router = session.router
         session.router.cursor = cursor
-        let auto = mode == .work && Settings.handsFree
+        let nonstop = nonstopNext
+        nonstopNext = false
+        taskNonstop = nonstop
+        let auto = mode == .work && (Settings.handsFree || nonstop)
         session.router.autoMode = auto
         session.router.resetWatchdog(auto: auto)
         session.router.onCall = { [weak self] tool, args, result in

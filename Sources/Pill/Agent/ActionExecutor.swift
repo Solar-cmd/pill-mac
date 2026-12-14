@@ -917,7 +917,7 @@ extension ToolRouter {
             return .error(ToolError("the user didn't answer; carry on with your best judgment or finish"))
         }
         if isCancelled { return .error(ToolError("the task was stopped")) }
-        guard let a = box.value, !a.isEmpty else { return .error(ToolError("the user didn't answer")) }
+        guard let a = box.value, !a.isEmpty else { return .error(ToolError("the user didn't answer; carry on with your best judgment or finish")) }
         return .json(["answer": a, "note": "The user's own words: an answer, not a new task."])
     }
 
