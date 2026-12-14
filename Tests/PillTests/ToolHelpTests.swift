@@ -15,8 +15,8 @@ private func help(_ name: String, auto: Bool) -> String {
 }
 
 @Test func askModeHelpIsUnchanged() {
-    #expect(help("click", auto: false) == "Click an element from the latest observe (pressed through Accessibility, so the user's pointer doesn't move). Give x and y only when there's no element; that moves the user's pointer and always needs their approval. Returns what changed.")
-    #expect(help("key", auto: false) == "Press a key or shortcut in the app, e.g. return, escape, tab, down, cmd+a, cmd+shift+s, f5. Shortcuts that close or quit things need the user's approval.")
+    #expect(help("click", auto: false) == "Click an element from the latest observe (pressed through Accessibility in the background, so the user's pointer doesn't move and they can keep working). Give x and y only as a last resort, when there's no element even with observe's query; that waits until the user stops using the computer for a moment, moves their pointer and always needs their approval. Returns what changed.")
+    #expect(help("key", auto: false) == "Press a key or shortcut in the app, e.g. return, escape, tab, down, cmd+a, cmd+shift+s, f5. Plain keys reach the app in the background; other cmd, ctrl or option shortcuts need the app in front, so they wait until the user stops using the computer for a moment: use them only when there's no other way. Shortcuts that close or quit things need the user's approval.")
     #expect(help("app", auto: false) == "Open, bring forward, hide or quit an app. Later tools act in that app. Each of these asks the user first.")
     // Same tools, same order and arguments in both modes; only the help of click, key and app differs.
     let ask = ToolRouter.specs(auto: false), auto = ToolRouter.specs(auto: true)

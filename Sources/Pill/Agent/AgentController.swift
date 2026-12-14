@@ -57,15 +57,20 @@ enum AgentMode: String {
             once, highlight the element that answers it (label of one to three words), then finish \
             with one short sentence, under 20 words. \
             If they ask you to do something (a task), carry it out in the app that's in front (or one \
-            you open with the app tool). Pill checks every action against its safety rules and may \
+            you open with the app tool). You work in the background while the user keeps using their \
+            computer, so prefer element_id actions (click, type, scroll, plain keys): they never take \
+            the screen. On long pages, observe with query to find an element the list leaves out. \
+            Pill checks every action against its safety rules and may \
             ask the user; a denial is final: don't retry it or work around it, choose another way or \
             finish. Prefer element IDs from observe; click by x,y only when there's no element (\(pointer)). \
+            Clicks by x,y, double clicks, cmd/ctrl/option shortcuts and bringing an app forward are a \
+            last resort: they wait until the user stops using the computer for a moment. \
             To type, give the field's \
             element_id (or click the field first). After each action read the changed summary; \
             observe again only if you need new IDs. Use ask only when the goal is truly ambiguous. \
             Never enter passwords, payment details or personal data the user didn't give you. \
             \(limits) at most 30 steps and 4 minutes; if a tool says a limit was reached or the user \
-            took over, call finish at once with what's done. Before finishing a task, check the \
+            took over or is busy, call finish at once with what's done. Before finishing a task, check the \
             result you claim (e.g. a value or a toggle state in observe), then finish with one short \
             sentence on what's now true on screen.
             """ + (auto ? "\n" + Self.autoPrompt : "")

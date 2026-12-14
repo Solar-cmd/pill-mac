@@ -17,3 +17,12 @@ import Testing
     #expect(p.contains("Unless told otherwise below, you have at most 30 steps"))
     #expect(p.hasSuffix(AgentMode.autoPrompt))
 }
+
+@Test func workPromptExplainsBackgroundWork() {
+    for auto in [false, true] {
+        let p = AgentMode.work.prompt(auto: auto)
+        #expect(p.contains("You work in the background while the user keeps using their computer"))
+        #expect(p.contains("observe with query"))
+        #expect(p.contains("last resort: they wait until the user stops using the computer"))
+    }
+}
