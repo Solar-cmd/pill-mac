@@ -9,6 +9,9 @@ struct Watchdog {
     var maxConsecutiveFailures = 3
     var maxIdentical = 3
     var maxNoChange = 4
+    /// Hard ceiling for `maxSteps` when the budget grows with progress.
+    var ceilingSteps = 30
+    var extendsOnProgress = false
 
     private(set) var steps = 0
     private(set) var images = 0
@@ -16,9 +19,32 @@ struct Watchdog {
     private var lastAction = ""
     private var identical = 0
     private var noChange = 0
+    private var changesSinceCheckpoint = 0
     let started: Date
 
     init(started: Date = Date()) { self.started = started }
+
+    /// Auto mode: starts at 30 steps, earns +15 per productive checkpoint, capped at 300 steps / 30 minutes.
+    static func auto(started: Date = Date()) -> Watchdog {
+        var w = Watchdog(started: started)
+        w.maxSteps = 30
+        w.maxDuration = 1800
+        w.maxImages = 60
+        w.ceilingSteps = 300
+        w.extendsOnProgress = true
+        return w
+    }
+
+    var stepsLeft: Int { max(0, maxSteps - steps) }
+
+    /// Called at a checkpoint. Grows the step budget by 15 (up to the ceiling) if something changed
+    /// since the previous checkpoint. Returns true if the budget grew.
+    mutating func checkpoint() -> Bool {
+        guard extendsOnProgress, changesSinceCheckpoint > 0, maxSteps < ceilingSteps else { return false }
+        maxSteps = min(maxSteps + 15, ceilingSteps)
+        changesSinceCheckpoint = 0
+        return true
+    }
 
     /// Why the task must stop before this call runs, or nil to go ahead. `finish` always may.
     func check(tool: String, now: Date = Date()) -> String? {
@@ -39,6 +65,7 @@ struct Watchdog {
         if failures >= maxConsecutiveFailures { return "\(failures) actions in a row failed" }
 
         guard mutating else { return nil }
+        if !isError && changedAnything == true { changesSinceCheckpoint += 1 }
         let key = tool + "|" + argsKey
         identical = key == lastAction ? identical + 1 : 1
         lastAction = key

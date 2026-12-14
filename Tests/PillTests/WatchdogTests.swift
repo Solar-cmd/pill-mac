@@ -50,3 +50,43 @@ import Testing
     for i in 0..<3 { _ = v.record(tool: "click", argsKey: "e\(i)", mutating: true, isError: false, changedAnything: false, image: false) }
     #expect(v.record(tool: "type", argsKey: "x", mutating: true, isError: false, changedAnything: nil, image: false) == nil)   // unknown counts as change
 }
+
+private func change(_ w: inout Watchdog, _ k: String = "x") {
+    _ = w.record(tool: "click", argsKey: k, mutating: true, isError: false, changedAnything: true, image: false)
+}
+
+@Test func checkpointExtendsAfterChange() {
+    var w = Watchdog.auto()
+    change(&w)
+    #expect(w.checkpoint() == true)
+    #expect(w.maxSteps == 45)
+}
+
+@Test func checkpointWithoutChangeDoesNotExtend() {
+    var w = Watchdog.auto()
+    change(&w)
+    #expect(w.checkpoint() == true)
+    #expect(w.checkpoint() == false)
+    #expect(w.maxSteps == 45)
+    var v = Watchdog.auto()
+    _ = v.record(tool: "observe", argsKey: "", mutating: false, isError: false, changedAnything: nil, image: false)
+    #expect(v.checkpoint() == false)
+}
+
+@Test func extensionStopsAtCeiling() {
+    var w = Watchdog.auto()
+    for i in 0..<40 { change(&w, "\(i)"); _ = w.checkpoint() }
+    #expect(w.maxSteps == 300)
+}
+
+@Test func autoTimeCeiling() {
+    #expect(Watchdog.auto(started: Date().addingTimeInterval(-1801)).check(tool: "observe")?.contains("time limit") == true)
+    #expect(Watchdog.auto(started: Date().addingTimeInterval(-1000)).check(tool: "observe") == nil)
+}
+
+@Test func checkpointIgnoredWhenNotAuto() {
+    var w = Watchdog()
+    change(&w)
+    #expect(w.checkpoint() == false)
+    #expect(w.maxSteps == 30)
+}
