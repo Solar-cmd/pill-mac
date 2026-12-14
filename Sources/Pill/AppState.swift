@@ -308,6 +308,35 @@ final class AppState: ObservableObject {
     }
 
     func submit(forceLocal: Bool = false) {
+        guard let message = outgoingMessage() else { return }
+        // Enter on the message that was just answered does nothing, unless it failed: then it retries.
+        guard !message.text.isEmpty, !showingAnsweredMessage || error != nil else { return }
+        startNewMessage()
+
+        var q = message.text
+        var detailed = false
+        if q.hasPrefix("/long ") {
+            q = Self.lowercasingCommand(q.dropFirst("/long ".count).trimmingCharacters(in: .whitespaces))
+            detailed = true
+        }
+        if q == "/last" {
+            chip = nil
+            restoreLastChat()
+            return
+        }
+        guard let quoted = withQuotedText(q) else { return }
+        if runAgentOrScreenCommand(quoted.prompt) { return }
+        if quoted.prompt.hasPrefix("/") {
+            runSlashCommand(quoted.prompt)
+            return
+        }
+        askModel(quoted.prompt, historyQuestion: quoted.historyQuestion, extraNote: quoted.note,
+                 detailed: detailed, oneModel: message.model, oneBackend: message.backend, forceLocal: forceLocal)
+    }
+
+    /// What Enter sends: the typed text with its tag applied. A model or backend tag applies to
+    /// this message only; any other tag becomes the leading /command. Nil: nothing to send yet.
+    private func outgoingMessage() -> (text: String, model: String?, backend: String?)? {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         var q = text
         var oneModel: String?, oneBackend: String?
@@ -316,12 +345,14 @@ final class AppState: ObservableObject {
         } else if let chip, !text.isEmpty, Self.backendNames.contains(chip) {
             oneBackend = chip
         } else if let chip {
-            if chip == "long" && text.isEmpty { return }   // waiting for the question
+            if chip == "long" && text.isEmpty { return nil }   // waiting for the question
             q = text.isEmpty ? "/\(chip)" : "/\(chip) \(text)"
         }
-        q = Self.lowercasingCommand(q)                  // "/Work Open Safari" → "/work Open Safari"
-        // Enter on the message that was just answered does nothing, unless it failed: then it retries.
-        guard !q.isEmpty, !showingAnsweredMessage || error != nil else { return }
+        return (Self.lowercasingCommand(q), oneModel, oneBackend)   // "/Work Open Safari" → "/work Open Safari"
+    }
+
+    /// Clears the previous answer before a new message.
+    private func startNewMessage() {
         cancel()
         isCommandOutput = false
         lastSubmitted = input
@@ -330,83 +361,84 @@ final class AppState: ObservableObject {
         footnote = nil
         answerScrollY = 0
         answerMaxScroll = 0
+    }
 
-        var detailed = false
-        if q.hasPrefix("/long ") {
-            q = Self.lowercasingCommand(q.dropFirst("/long ".count).trimmingCharacters(in: .whitespaces))
-            detailed = true
-        }
-
-        if q == "/last" {
-            chip = nil
-            restoreLastChat()
-            return
-        }
-        var historyQuestion: String?
-        var extraNote: String?
+    /// `/highlight` and `/clip`: wraps the question with the highlighted or copied text.
+    /// Nil when it was handled here (an error shown, or a copied image sent).
+    private func withQuotedText(_ q: String) -> (prompt: String, historyQuestion: String?, note: String?)? {
         if q == "/highlight" || q.hasPrefix("/highlight ") {
             let rest = q.dropFirst("/highlight".count).trimmingCharacters(in: .whitespaces)
             guard let sel = selectionAtOpen else {
                 error = Selection.isAllowed
                     ? "Nothing was highlighted when the pill opened. Highlight text, then double-tap Shift. (Some apps don't share it; use /clip there.)"
                     : "/highlight needs the Accessibility permission. Allow Pill in System Settings → Privacy & Security → Accessibility."
-                return
+                return nil
             }
             let question = rest.isEmpty ? "Explain this briefly." : rest
-            q = "Here's the text I highlighted:\n\n\"\"\"\n\(sel)\n\"\"\"\n\n\(question)"
-            historyQuestion = "[highlighted: \(sel.prefix(1500))] \(question)"
-            extraNote = "with highlighted text"
+            return ("Here's the text I highlighted:\n\n\"\"\"\n\(sel)\n\"\"\"\n\n\(question)",
+                    "[highlighted: \(sel.prefix(1500))] \(question)", "with highlighted text")
         }
         if q == "/clip" || q.hasPrefix("/clip ") {
             let rest = q.dropFirst("/clip".count).trimmingCharacters(in: .whitespaces)
             let question = rest.isEmpty ? "Explain this briefly." : rest
             switch Clipboard.read() {
             case .text(let t):
-                q = "Here's what I copied:\n\n\"\"\"\n\(t)\n\"\"\"\n\n\(question)"
-                historyQuestion = "[copied: \(t.prefix(1500))] \(question)"
-                extraNote = "with clipboard"
+                return ("Here's what I copied:\n\n\"\"\"\n\(t)\n\"\"\"\n\n\(question)",
+                        "[copied: \(t.prefix(1500))] \(question)", "with clipboard")
             case .image(let jpeg):
                 askWithImage(question, image: jpeg, note: "with copied image", label: "[shared a copied image] ")
-                return
+                return nil
             case .empty:
                 error = "The clipboard is empty. Copy some text or an image first."
-                return
+                return nil
             }
         }
+        return (q, nil, nil)
+    }
 
+    /// `/resume`, `/work` and `/screen`. Returns false for anything else.
+    private func runAgentOrScreenCommand(_ q: String) -> Bool {
         if q == "/resume" {
-            if let why = onResumeAgent?() { error = why; return }
+            if let why = onResumeAgent?() { error = why; return true }
             isLoading = true
             footnote = "Resuming · Esc stops"
-            return
+            return true
         }
         if q == "/work" || q.hasPrefix("/work ") {
             startAgent(.work, goal: q.dropFirst("/work".count).trimmingCharacters(in: .whitespaces))
-            return
+            return true
         }
         if q == "/screen" || q.hasPrefix("/screen ") {
             let rest = q.dropFirst("/screen".count).trimmingCharacters(in: .whitespaces)
             askAboutScreen(rest.isEmpty ? "What's on my screen? Point out anything that matters." : rest)
-            return
+            return true
         }
-        if q.hasPrefix("/") {
-            runCommand(q)
-            // Back to an empty pill, ready for the next message.
-            chip = nil
-            input = ""
-            lastSubmitted = nil
-            isCommandOutput = true
-            prepare()                    // settings may have changed (model, /long, /local)
-            let name = q.dropFirst().split(separator: " ").first.map { $0.lowercased() } ?? ""
-            if !["help", "status", ""].contains(name) {
-                let shown = answer
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { [weak self] in
-                    guard let self, self.isCommandOutput, self.answer == shown else { return }
-                    self.clearCommandOutput()
-                }
+        return false
+    }
+
+    /// Any other slash command (/help, /haiku, /hide …).
+    private func runSlashCommand(_ q: String) {
+        runCommand(q)
+        // Back to an empty pill, ready for the next message.
+        chip = nil
+        input = ""
+        lastSubmitted = nil
+        isCommandOutput = true
+        prepare()                    // settings may have changed (model, /long, /local)
+        let name = q.dropFirst().split(separator: " ").first.map { $0.lowercased() } ?? ""
+        if !["help", "status", ""].contains(name) {
+            let shown = answer
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { [weak self] in
+                guard let self, self.isCommandOutput, self.answer == shown else { return }
+                self.clearCommandOutput()
             }
-            return
         }
+    }
+
+    /// A message for the model: Claude, or the local one when asked for or offline.
+    private func askModel(_ q: String, historyQuestion: String?, extraNote: String?, detailed: Bool,
+                          oneModel: String?, oneBackend: String?, forceLocal: Bool) {
+        var detailed = detailed
         pendingQuestion = historyQuestion ?? q
         lastTurnWasWork = false
         if nextDetailed { detailed = true; nextDetailed = false }
