@@ -308,15 +308,22 @@ extension ToolRouter {
         if let f = info?.frame { showAction(at: CGPoint(x: f.midX, y: f.midY), pulse: false) }
         setCursor(.typing)
         defer { setCursor(.idle) }
-        if info?.focused == false { AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue) }
+        // Pill's own test window answers these on the main thread (see onMain).
+        let own = t.pid == getpid()
+        if info?.focused == false {
+            Self.onMain(own) { _ = AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue) }
+        }
 
-        let before = Perception.attr(field, kAXValueAttribute) as? String
-        var settable: DarwinBoolean = false
-        AXUIElementIsAttributeSettable(field, kAXSelectedTextAttribute as CFString, &settable)
-        if settable.boolValue, !isCancelled,
-           AXUIElementSetAttributeValue(field, kAXSelectedTextAttribute as CFString, text as CFString) == .success {
+        let before = Self.onMain(own) { Perception.attr(field, kAXValueAttribute) as? String }
+        let inserted = !isCancelled && Self.onMain(own) {
+            var settable: DarwinBoolean = false
+            AXUIElementIsAttributeSettable(field, kAXSelectedTextAttribute as CFString, &settable)
+            return settable.boolValue
+                && AXUIElementSetAttributeValue(field, kAXSelectedTextAttribute as CFString, text as CFString) == .success
+        }
+        if inserted {
             Thread.sleep(forTimeInterval: 0.05)
-            let after = Perception.attr(field, kAXValueAttribute) as? String
+            let after = Self.onMain(own) { Perception.attr(field, kAXValueAttribute) as? String }
             if before == nil || after != before {
                 note.extra["method"] = "AXSelectedText"
                 return .json(Self.typedResult(text, method: "AXSelectedText", before: before, after: after))
@@ -348,8 +355,16 @@ extension ToolRouter {
         flush()
         Thread.sleep(forTimeInterval: 0.1)
         note.extra["method"] = "keys"
-        let after = Perception.attr(field, kAXValueAttribute) as? String
+        let after = Self.onMain(own) { Perception.attr(field, kAXValueAttribute) as? String }
         return .json(Self.typedResult(text, method: "keys", before: before, after: after))
+    }
+
+    /// Accessibility calls into Pill's own process (`own`) run on the main thread: they're served
+    /// in-process, so from the action queue they'd set AppKit state off the main thread, which can
+    /// hang or end the process. Like `bringForward`, which uses AppKit for Pill's own windows.
+    static func onMain<T>(_ own: Bool, _ body: () -> T) -> T {
+        guard own, !Thread.isMainThread else { return body() }
+        return DispatchQueue.main.sync(execute: body)
     }
 
     /// The type tool's result. `changed.any` (same shape as click's) says whether the field's value
