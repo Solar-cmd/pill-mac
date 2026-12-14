@@ -244,8 +244,9 @@ final class ToolRouter: ToolProvider, @unchecked Sendable {
             result = .json(["waited_ms": ms])
         default:
             let queue = spec.mutates ? mutations : reads
+            let own = target()?.pid == getpid()
             result = await withCheckedContinuation { cont in
-                queue.async { cont.resume(returning: self.run(spec.name, arguments, note)) }
+                queue.async { cont.resume(returning: OwnApp.serially(own) { self.run(spec.name, arguments, note) }) }
             }
         }
         let ms = Int(Date().timeIntervalSince(start) * 1000)
@@ -496,7 +497,10 @@ final class ToolRouter: ToolProvider, @unchecked Sendable {
         case .success(.point(let p)): rect = CGRect(origin: p, size: .zero)
         case .success(.rect(let r)): rect = r
         case .success(.element(let id)):
-            let resolved = await withCheckedContinuation { cont in reads.async { cont.resume(returning: self.registry.resolve(id)) } }
+            let own = target()?.pid == getpid()
+            let resolved = await withCheckedContinuation { cont in
+                reads.async { cont.resume(returning: OwnApp.serially(own) { self.registry.resolve(id) }) }
+            }
             switch resolved {
             case .failure(let e): return .error(e)
             case .success(let el): rect = el.info.frame
@@ -576,5 +580,18 @@ final class ToolRouter: ToolProvider, @unchecked Sendable {
         case Perception.Failure.noApp: return ToolError("the app is no longer running")
         default: return ToolError("couldn't read the screen: \(error.localizedDescription)")
         }
+    }
+}
+
+/// Tasks working in Pill's own windows (the demo) take turns: an Accessibility read of our own
+/// process from a background thread waits for the main thread to answer, so one task reading
+/// while the main thread writes for another deadlocks Pill. Never taken on the main thread.
+enum OwnApp {
+    private static let lock = NSLock()
+    static func serially<T>(_ own: Bool, _ body: () -> T) -> T {
+        guard own, !Thread.isMainThread else { return body() }
+        lock.lock()
+        defer { lock.unlock() }
+        return body()
     }
 }

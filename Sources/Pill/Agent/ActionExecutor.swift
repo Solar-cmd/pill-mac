@@ -407,6 +407,17 @@ extension ToolRouter {
         defer { setCursor(.idle) }
         // Pill's own test window answers these on the main thread (see onMain).
         let own = t.pid == getpid()
+        // A slider or stepper: typing a number sets its value in one step (no arrow keys).
+        if let role = info?.role, role == "AXSlider" || role == "AXIncrementor" {
+            guard let wanted = Double(text.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "%", with: "")) else {
+                return .error(ToolError("this is a \(role == "AXSlider" ? "slider" : "stepper"); type a number to set it"))
+            }
+            let ok = Self.onMain(own) { AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, wanted as CFNumber) == .success }
+            guard ok else { return .error(ToolError("this control won't take a typed value; use key with right/left after clicking it")) }
+            Thread.sleep(forTimeInterval: 0.05)
+            let now = Self.onMain(own) { Perception.attr(field, kAXValueAttribute) }
+            return .json(["set": wanted, "value": (now as? NSNumber)?.doubleValue ?? wanted])
+        }
         if info?.focused == false {
             Self.onMain(own) { _ = AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue) }
         }

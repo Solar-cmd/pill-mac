@@ -388,7 +388,11 @@ extension Perception {
     /// menu holds the main thread while open), so it reports success and the look after decides.
     static func perform(_ e: AXUIElement, _ action: String) -> AXError {
         guard isOwn(e), !Thread.isMainThread else { return AXUIElementPerformAction(e, action as CFString) }
-        DispatchQueue.main.async { _ = AXUIElementPerformAction(e, action as CFString) }
+        // Async so a menu it opens can track; waited for (briefly) so the press is done before
+        // another task reads our windows (see OwnApp).
+        let done = DispatchSemaphore(value: 0)
+        DispatchQueue.main.async { _ = AXUIElementPerformAction(e, action as CFString); done.signal() }
+        _ = done.wait(timeout: .now() + 1)
         return .success
     }
 }
