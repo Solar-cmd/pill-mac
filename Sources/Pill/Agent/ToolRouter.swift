@@ -13,7 +13,7 @@ final class ToolRouter: ToolProvider, @unchecked Sendable {
     /// Phase 0's bridge test: observe, one verified click, finish.
     static let clickTestTools: Set<String> = ["observe", "click", "finish"]
     /// `/work`: pointing plus actions, every one of them through `Policy`.
-    static let doTools: Set<String> = pointTools.union(["click", "type", "key", "scroll", "app", "ask"])
+    static let workTools: Set<String> = pointTools.union(["click", "type", "key", "scroll", "app", "ask"])
 
     var allowed = ToolRouter.pointTools
     /// What the policy treats this task as. Point mode can't act even if a tool slips through.

@@ -10,7 +10,7 @@ private func req(_ kind: Policy.Kind, app: String = te, name: String = "TextEdit
                    element: .init(role: role, subrole: "", label: label, isSecure: secure), text: text, combo: combo)
 }
 
-private func ctx(_ mode: Policy.Mode = .do, approved: Set<String> = [te], secure: Bool = false,
+private func ctx(_ mode: Policy.Mode = .work, approved: Set<String> = [te], secure: Bool = false,
                  locked: Bool = false, rules: Set<String> = [], auto: Bool = false) -> Policy.Context {
     .init(mode: mode, approvedApps: approved, secureInput: secure, screenLocked: locked, rules: rules, auto: auto)
 }

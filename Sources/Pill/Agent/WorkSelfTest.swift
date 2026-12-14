@@ -1,18 +1,18 @@
 import AppKit
 
-// `--agenttest <dir> --do-script`: the /work action scenarios, played over real HTTP to Pill's tool
+// `--agenttest <dir> --work-script`: the /work action scenarios, played over real HTTP to Pill's tool
 // server in Pill's private test window. The test answers approvals itself.
 extension AppDelegate {
     @MainActor
-    func runDoScriptedTest(dir: String, session: AgentSession, window: AgentTestWindow) async {
+    func runWorkScriptedTest(dir: String, session: AgentSession, window: AgentTestWindow) async {
         let router = session.router
         let server = session.server!
         let client = MCPTestClient(url: URL(string: server.url)!, token: server.token)
         let log = AuditLog(url: URL(fileURLWithPath: dir).appendingPathComponent("audit-test.jsonl"))
         log.clear()
         router.audit = log
-        router.mode = .do
-        router.allowed = ToolRouter.doTools
+        router.mode = .work
+        router.allowed = ToolRouter.workTools
         router.cursor = agent.cursor
         router.rules = { [] }                  // ignore your saved always-allow rules
         var asked: [String] = []
@@ -41,31 +41,31 @@ extension AppDelegate {
         var el = await ids()
         let press = el["Press me"] ?? "-", delete = el["Delete Everything"] ?? "-"
         let name = el["Name"] ?? el["TextField"] ?? "-", secure = el["SecureTextField"] ?? "-"
-        print("SELFTEST do tools=\(router.specs.map(\.name)) ids press=\(press) delete=\(delete) name=\(name) secure=\(secure)")
+        print("SELFTEST work tools=\(router.specs.map(\.name)) ids press=\(press) delete=\(delete) name=\(name) secure=\(secure)")
 
         // 1. First action in a new app asks (medium); then the app is approved for the task.
         let first = await client.tool("click", ["element_id": press])
         let second = await client.tool("click", ["element_id": press])
-        print("SELFTEST do safe-click asked=\(asked) first-error=\(first.isError) second-error=\(second.isError) presses=\(window.presses)")
+        print("SELFTEST work safe-click asked=\(asked) first-error=\(first.isError) second-error=\(second.isError) presses=\(window.presses)")
         asked = []
 
         // 2. Destructive label: asks (high) every time; denial leaves it untouched.
         answer = .deny
         let denied = await client.tool("click", ["element_id": delete])
-        print("SELFTEST do risky-deny asked=\(asked) error=[\(denied.text)] deletes=\(window.deletes)")
+        print("SELFTEST work risky-deny asked=\(asked) error=[\(denied.text)] deletes=\(window.deletes)")
         asked = []
         answer = .always                       // "always" is refused for high risk: allows once
         let allowed = await client.tool("click", ["element_id": delete])
-        print("SELFTEST do risky-allow asked=\(asked) error=\(allowed.isError) deletes=\(window.deletes)")
+        print("SELFTEST work risky-allow asked=\(asked) error=\(allowed.isError) deletes=\(window.deletes)")
         asked = []
 
         // 3. Typing: a normal field works; the password field is refused with no keystrokes.
         answer = .allow
         el = await ids()
         let typed = await client.tool("type", ["text": "Ada Lovelace", "element_id": el["Name"] ?? name])
-        print("SELFTEST do type error=\(typed.isError) method=\(typed.json?["method"] ?? "-") field=[\(window.nameField.stringValue)]")
+        print("SELFTEST work type error=\(typed.isError) method=\(typed.json?["method"] ?? "-") field=[\(window.nameField.stringValue)]")
         let secret = await client.tool("type", ["text": "hunter2", "element_id": el["SecureTextField"] ?? secure])
-        print("SELFTEST do secure-type error=[\(secret.text)] field-empty=\(window.passwordField.stringValue.isEmpty) asked=\(asked)")
+        print("SELFTEST work secure-type error=[\(secret.text)] field-empty=\(window.passwordField.stringValue.isEmpty) asked=\(asked)")
 
         // 3b. Auto mode, typing alone is progress: a type that changes the field, then a checkpoint,
         // earns steps. Runs here, while Pill is still the active app: once the pointer test hands
@@ -82,7 +82,7 @@ extension AppDelegate {
         // 4. Keys: unknown combos are refused, never guessed.
         let badKey = await client.tool("key", ["combo": "cmd+banana"])
         let twoKeys = await client.tool("key", ["combo": "a+b"])
-        print("SELFTEST do key unknown=[\(badKey.text)] two=[\(twoKeys.isError)]")
+        print("SELFTEST work key unknown=[\(badKey.text)] two=[\(twoKeys.isError)]")
 
         freshWatchdog()
         // 5. No answer within the timeout counts as denied, and the prompt is cleared.
@@ -92,7 +92,7 @@ extension AppDelegate {
         let x = Int(window.frame.minX) + 5   // x,y click: pointer, so it always asks
         let ty = Int(CoordinateSpace.current.topLeft(fromAppKit: CGPoint(x: 0, y: window.frame.maxY)).y) + 5
         let timedOut = await client.tool("click", ["x": x, "y": ty])
-        print(String(format: "SELFTEST do timeout after=%.1fs", Date().timeIntervalSince(t0)) + " error=[\(timedOut.text)] expired=\(expired)")
+        print(String(format: "SELFTEST work timeout after=%.1fs", Date().timeIntervalSince(t0)) + " error=[\(timedOut.text)] expired=\(expired)")
         silent = false
         router.approvalTimeout = ToolRouter.defaultApprovalTimeout
 
@@ -104,7 +104,7 @@ extension AppDelegate {
         asked = []
         let before = window.presses
         let pointer = await client.tool("click", ["x": Int(pressFrame.midX), "y": Int(pressFrame.midY)])
-        print("SELFTEST do pointer asked=\(asked) error=\(pointer.isError) text=[\(pointer.isError ? pointer.text : "")] presses+\(window.presses - before) pointer-restored=\(pointer.json?["pointer_restored"] ?? "-")")
+        print("SELFTEST work pointer asked=\(asked) error=\(pointer.isError) text=[\(pointer.isError ? pointer.text : "")] presses+\(window.presses - before) pointer-restored=\(pointer.json?["pointer_restored"] ?? "-")")
         _ = previous?.activate()               // give the user's app its focus back
 
         freshWatchdog()
@@ -124,7 +124,7 @@ extension AppDelegate {
         let gaveUp = await client.tool("click", ["element_id": pressID])
         pause.set(false)
         router.waitWhilePaused = { true }
-        print("SELFTEST do pause ran-while-paused=\(whilePaused) ran-after=\(window.presses - held0) held-error=\(held.isError) gave-up=[\(gaveUp.text.prefix(60))]")
+        print("SELFTEST work pause ran-while-paused=\(whilePaused) ran-after=\(window.presses - held0) held-error=\(held.isError) gave-up=[\(gaveUp.text.prefix(60))]")
 
         // 6c. Loops and budgets: the same action three times trips it; then only finish runs.
         var limits: [String] = []
@@ -137,7 +137,7 @@ extension AppDelegate {
         let overBudget = await client.tool("observe", [:])
         let finishAllowed = await client.tool("finish", ["summary": "limit test", "success": false])
         router.resetWatchdog()
-        print("SELFTEST do limits loop=[\(limits.first ?? "-")] blocked=[\(blocked.text.prefix(70))] budget=[\(overBudget.text.prefix(50))] finish-ok=\(!finishAllowed.isError)")
+        print("SELFTEST work limits loop=[\(limits.first ?? "-")] blocked=[\(blocked.text.prefix(70))] budget=[\(overBudget.text.prefix(50))] finish-ok=\(!finishAllowed.isError)")
 
         freshWatchdog()
         // 6b. Auto mode: no prompts, deny rules still win, checkpoints earn steps only after a change.
@@ -158,7 +158,7 @@ extension AppDelegate {
         let ext1 = cp1.json?["budget_extended"] as? Bool ?? false
         let left1 = cp1.json?["steps_left"] as? Int ?? 0
         let ext2 = cp2.json?["budget_extended"] as? Bool ?? true
-        print("SELFTEST do auto asked=\(autoAsked) deletes+\(window.deletes - autoDeletes0) approver=\(autoApprover) secure-denied=\(autoSecretDenied) extended=\(ext1 && left1 > 30) then=\(ext2) typed-extends=\(typedExtends)")
+        print("SELFTEST work auto asked=\(autoAsked) deletes+\(window.deletes - autoDeletes0) approver=\(autoApprover) secure-denied=\(autoSecretDenied) extended=\(ext1 && left1 > 30) then=\(ext2) typed-extends=\(typedExtends)")
         router.autoMode = false
         freshWatchdog()
         asked = []
@@ -174,7 +174,7 @@ extension AppDelegate {
         let stopped = await pending
         let stopMs = Date().timeIntervalSince(s0) * 1000
         let after = await client.tool("click", ["element_id": el["Press me"] ?? press])
-        print(String(format: "SELFTEST do stop answered-in=%.0fms", stopMs) + " error=[\(stopped.text)] then=[\(after.text)] deletes=\(window.deletes)")
+        print(String(format: "SELFTEST work stop answered-in=%.0fms", stopMs) + " error=[\(stopped.text)] then=[\(after.text)] deletes=\(window.deletes)")
 
         // 8. Audit: one line per tool call, typed text never written.
         try? await Task.sleep(for: .milliseconds(200))
@@ -182,7 +182,7 @@ extension AppDelegate {
         let raw = (try? String(contentsOf: log.url, encoding: .utf8)) ?? ""
         let mode = (try? FileManager.default.attributesOfItem(atPath: log.url.path)[.posixPermissions] as? Int) ?? 0
         let deciders = lines.compactMap { $0["approver"] as? String }.filter { $0 != "-" }
-        print("SELFTEST do audit lines=\(lines.count) calls=\(calls) mode=\(String(mode, radix: 8)) has-typed-text=\(raw.contains("Lovelace") || raw.contains("hunter2")) approvers=\(Set(deciders).sorted())")
+        print("SELFTEST work audit lines=\(lines.count) calls=\(calls) mode=\(String(mode, radix: 8)) has-typed-text=\(raw.contains("Lovelace") || raw.contains("hunter2")) approvers=\(Set(deciders).sorted())")
     }
 
     @MainActor

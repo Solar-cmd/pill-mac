@@ -3,7 +3,7 @@ import Foundation
 /// Decides, in code, whether an action Claude asks for may run. Claude proposes; Pill disposes:
 /// nothing the model says changes these rules. Pure (no AppKit state), so it's unit-tested.
 enum Policy {
-    enum Mode: String { case point, `do` }
+    enum Mode: String { case point, work }
 
     enum Kind: String {
         case click, type, key, scroll
@@ -11,7 +11,7 @@ enum Policy {
         case appActivate = "app_activate", appLaunch = "app_launch", appQuit = "app_quit", appHide = "app_hide"
     }
 
-    enum Risk: String { case low, medium, high }
+    enum Risk: String { case medium, high }
 
     enum Decision: Equatable {
         case allow
@@ -45,7 +45,7 @@ enum Policy {
     }
 
     struct Context {
-        var mode: Mode = .do
+        var mode: Mode = .work
         /// Apps the user has okayed during this task.
         var approvedApps: Set<String> = []
         var secureInput = false

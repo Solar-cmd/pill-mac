@@ -20,14 +20,14 @@ enum AgentMode: String {
     var tools: Set<String> {
         switch self {
         case .point: ToolRouter.pointTools
-        case .work: ToolRouter.doTools
+        case .work: ToolRouter.workTools
         }
     }
 
     var policy: Policy.Mode {
         switch self {
         case .point: .point
-        case .work: .do
+        case .work: .work
         }
     }
 

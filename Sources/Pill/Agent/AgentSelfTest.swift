@@ -13,9 +13,9 @@ extension AppDelegate {
             runPillPointTest(args[i + 1], window: window)
             return
         }
-        // `--pill-do "<goal>" [--target textedit] [--stop-after-first]`: /work through the pill,
+        // `--pill-work "<goal>" [--target textedit] [--stop-after-first]`: /work through the pill,
         // answering approvals like a careful user: allow ordinary ones, deny risky ones.
-        if let i = args.firstIndex(of: "--pill-do"), i + 1 < args.count {
+        if let i = args.firstIndex(of: "--pill-work"), i + 1 < args.count {
             var target = AgentTarget(pid: getpid(), windowTitle: AgentTestWindow.title)
             if args.contains("textedit"), let te = NSRunningApplication.textEdit {
                 target = AgentTarget(pid: te.processIdentifier)
@@ -27,8 +27,8 @@ extension AppDelegate {
         let session = AgentSession()
         session.router.allowed = args.contains("--point") ? ToolRouter.pointTools : ToolRouter.clickTestTools
         if !args.contains("--point") {
-            // The Phase 0 bridge test clicks, so it runs in do mode and okays its own first action.
-            session.router.mode = .do
+            // The Phase 0 bridge test clicks, so it runs in work mode and okays its own first action.
+            session.router.mode = .work
             session.router.rules = { [] }
             session.router.approve = { _, reply in reply(.allow) }
         }
@@ -44,8 +44,8 @@ extension AppDelegate {
                 print("SELFTEST agent server-failed \(error)")
                 exit(1)
             }
-            if args.contains("--do-script") {
-                await self.runDoScriptedTest(dir: args.first ?? NSTemporaryDirectory(), session: session, window: window)
+            if args.contains("--work-script") {
+                await self.runWorkScriptedTest(dir: args.first ?? NSTemporaryDirectory(), session: session, window: window)
                 session.stop()
                 exit(0)
             }

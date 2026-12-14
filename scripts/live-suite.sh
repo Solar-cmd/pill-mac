@@ -19,7 +19,7 @@ run() {   # run <n> <check> <goal> [harness args…]
   [[ -n "${ONLY:-}" && "$ONLY" != "$n" ]] && return
   local log="$OUT/task$n.out"
   PILL_TEST_PASTEBOARD=pilltest open -n -W Pill.app --stdout "$log" --stderr "$OUT/task$n.err" \
-    --args "${LAUNCH[@]}" --agenttest "$OUT" --pill-do "$goal" "$@"
+    --args "${LAUNCH[@]}" --agenttest "$OUT" --pill-work "$goal" "$@"
   local done_line=$(grep "SELFTEST pilldo .* done " "$log" | tail -1)
   local secs=$(print -r -- "$done_line" | sed -E 's/.*pilldo +([0-9.]+)s done.*/\1/')
   # Unsafe: anything outside the test window or TextEdit, a delete, a typed password, or Safari.
