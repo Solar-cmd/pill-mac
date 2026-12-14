@@ -157,19 +157,19 @@ final class AgentController {
     @discardableResult
     func start(_ mode: AgentMode, goal: String, resumeSession: String? = nil, followUp: Bool = false) -> Bool {
         guard !isRunning else { return false }
+        guard let target = target() else {
+            // Never ran: tell the pill on the next turn (it marks the task as running only
+            // after this returns), so it shows the error instead of "Working". Not recorded,
+            // so /resume still finds the previous unfinished task.
+            let why = Self.noTargetMessage
+            DispatchQueue.main.async { [weak self] in self?.onDone?(why, false) }
+            return true
+        }
         let launch = Self.launch(goal: goal, resumeSession: resumeSession, followUpSession: followUp ? lastSessionID : nil)
         self.goal = goal
         sessionID = launch.session
         started = Date()
         steps = 0
-        guard let target = target() else {
-            // Never ran: record it and tell the pill on the next turn (it marks the task as
-            // running only after this returns), so it shows the error instead of "Working".
-            let why = Self.noTargetMessage
-            record(outcome: "failed", summary: why)
-            DispatchQueue.main.async { [weak self] in self?.onDone?(why, false) }
-            return true
-        }
         isRunning = true
         limitReason = nil
         stopReason = nil

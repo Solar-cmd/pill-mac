@@ -2,8 +2,8 @@ import Foundation
 import Testing
 @testable import Pill
 
-/// With no app in front, /work ends at once with an error the pill shows, and a task record,
-/// instead of leaving the pill on "Working · Esc stops".
+/// With no app in front, /work ends at once with an error the pill shows, instead of leaving
+/// the pill on "Working · Esc stops". A task that never started isn't recorded.
 @MainActor @Test func noAppInFrontEndsTheTask() async {
     let controller = AgentController()
     controller.target = { nil }
@@ -23,7 +23,6 @@ import Testing
     #expect(state.error == AgentController.noTargetMessage)
     #expect(state.footnote == nil)
     #expect(!controller.isRunning)
-    #expect(records.map(\.outcome) == ["failed"])
-    #expect(records.map(\.goal) == ["open safari"])
-    #expect(records.first?.summary == AgentController.noTargetMessage)
+    #expect(records.isEmpty)
+    #expect(controller.lastSessionID == nil)
 }
