@@ -215,11 +215,8 @@ final class AppState: ObservableObject {
     }
 
     /// Typing a reply leaves the previous answer on screen (dimmed) until it's sent.
+    /// Replacing or deleting the answered message keeps its tag; Delete at the start removes it.
     func inputEdited(_ s: String) {
-        // Typing a reply over the answered message drops the old message's tag.
-        if chip != nil, hasAnswer, !isCommandOutput, lastSubmitted != nil, input == lastSubmitted, s != lastSubmitted {
-            chip = nil
-        }
         // "/screen " (a whole command then a space) turns into a tag as you type.
         if chip == nil, s.hasPrefix("/"), let sp = s.firstIndex(of: " ") {
             let name = s[s.index(after: s.startIndex)..<sp].lowercased()
