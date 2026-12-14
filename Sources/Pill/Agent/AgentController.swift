@@ -115,6 +115,8 @@ final class AgentController {
     private(set) var lastSessionID: String?
     private var started = Date()
     private var steps = 0
+    /// Saves a finished task (replaced in unit tests, so they don't touch your task list).
+    var recordTask: (TaskStore.Record) -> Void = TaskStore.add
     private(set) var stopReason: String?
 
     /// Continues the last unfinished task in the same Claude session.
@@ -148,21 +150,27 @@ final class AgentController {
         return Launch(prompt: goal, session: nil)
     }
 
+    nonisolated static let noTargetMessage = "No app is in front for Claude to work in. Click into an app, then try again."
+
     /// Returns false if a task is already running (one at a time). `followUp`: continue the
     /// last task's Claude session with this new goal. Limits, policy and auto mode start fresh.
     @discardableResult
     func start(_ mode: AgentMode, goal: String, resumeSession: String? = nil, followUp: Bool = false) -> Bool {
         guard !isRunning else { return false }
         let launch = Self.launch(goal: goal, resumeSession: resumeSession, followUpSession: followUp ? lastSessionID : nil)
-        guard let target = target() else {
-            finish("No app is in front to look at.", success: false)
-            return true
-        }
-        isRunning = true
         self.goal = goal
         sessionID = launch.session
         started = Date()
         steps = 0
+        guard let target = target() else {
+            // Never ran: record it and tell the pill on the next turn (it marks the task as
+            // running only after this returns), so it shows the error instead of "Working".
+            let why = Self.noTargetMessage
+            record(outcome: "failed", summary: why)
+            DispatchQueue.main.async { [weak self] in self?.onDone?(why, false) }
+            return true
+        }
+        isRunning = true
         limitReason = nil
         stopReason = nil
         pause.set(false)
@@ -318,7 +326,7 @@ final class AgentController {
 
     private func record(outcome: String, summary: String) {
         lastSessionID = sessionID
-        TaskStore.add(.init(id: router?.taskID ?? "-", goal: goal, started: started, ended: Date(), outcome: outcome,
+        recordTask(.init(id: router?.taskID ?? "-", goal: goal, started: started, ended: Date(), outcome: outcome,
                             summary: summary, steps: steps, sessionID: sessionID))
     }
 
