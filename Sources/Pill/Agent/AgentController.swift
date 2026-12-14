@@ -186,6 +186,9 @@ final class AgentController {
             MainActor.assumeIsolated { self?.panic() }
         }
         taskTarget = target
+        // Chromium and Electron apps list their web content only when asked (off the main thread:
+        // a busy app could keep it waiting).
+        DispatchQueue.global(qos: .userInitiated).async { Perception.exposeWebContent(target.pid) }
         lastPausingInput = nil
         lastDecision = nil
         input.onRealInput = { [weak self] event in

@@ -109,3 +109,33 @@ private final class Clock {
     #expect(ScreenWait.slice <= 0.1)
     #expect(clock.now.timeIntervalSince(stopAt!) <= 0.1)
 }
+
+// MARK: observe's query
+
+private func el(_ role: String, title: String? = nil, detail: String? = nil, value: String? = nil, press: Bool = false) -> ElementInfo {
+    ElementInfo(role: role, subrole: nil, title: title, detail: detail, value: value, frame: CGRect(x: 0, y: 0, width: 10, height: 10),
+                enabled: true, focused: false, actions: press ? ["AXPress"] : [])
+}
+
+@Test func queryMatchesRoleLabelValueAndDescriptionInAnyCase() {
+    #expect(Perception.matches(el("AXButton", title: "Next Item 3"), query: "next item"))
+    #expect(Perception.matches(el("AXRadioButton", detail: "Answer B"), query: "answer b"))
+    #expect(Perception.matches(el("AXStaticText", value: "Café au lait"), query: "CAFE"))
+    #expect(Perception.matches(el("AXRadioButton"), query: "radiobutton"))
+    #expect(Perception.matches(el("AXRadioButton"), query: "AXRadio"))
+    #expect(!Perception.matches(el("AXButton", title: "Submit"), query: "cancel"))
+    #expect(Perception.matches(el("AXButton", title: "Submit"), query: "  "))      // a blank query matches all
+}
+
+@Test func queryFindsWhatTheCapWouldHide() {
+    // 400 buttons first, then the answer choice: plain text, so it sorts after every button.
+    var found: [(info: ElementInfo, ref: Int, order: Int)] = (0..<400).map { (el("AXButton", title: "Button \($0)", press: true), $0, $0) }
+    found.append((el("AXStaticText", value: "Answer: photosynthesis"), 400, 400))
+    let capped = Perception.pick(found, max: 300, query: nil)
+    #expect(capped.count == 300)
+    #expect(!capped.contains { $0.ref == 400 })
+    let searched = Perception.pick(found, max: 300, query: "photosynthesis")
+    #expect(searched.map(\.ref) == [400])
+    let some = Perception.pick(found, max: 5, query: "button 39")       // 39, 390…399: capped, in reading order
+    #expect(some.map(\.ref) == [39, 390, 391, 392, 393])
+}

@@ -114,11 +114,40 @@ enum Perception {
         return first
     }
 
-    static func snapshot(_ target: AgentTarget, maxElements: Int) throws -> Snapshot {
+    /// Asks Chromium and Electron apps to expose their web content to Accessibility (they only
+    /// do when asked). Never for Pill itself (its own calls would wait on the main thread).
+    static func exposeWebContent(_ pid: pid_t) {
+        guard pid != getpid(), AXIsProcessTrusted() else { return }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.5)
+        AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+    }
+
+    /// Whether an element answers `observe`'s query: a case-insensitive match on its role
+    /// (with or without "AX"), title, description or value.
+    static func matches(_ i: ElementInfo, query: String) -> Bool {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return true }
+        return [i.role, i.subrole, i.title, i.detail, i.value].contains { $0?.range(of: q, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
+    }
+
+    /// Which elements to list, in reading order. Without a query: the most useful first
+    /// (interactive, then labelled), up to `max`. With one: only the matches, so one the cap
+    /// would otherwise hide still makes the list. `order` is each element's place in the walk.
+    static func pick<T>(_ found: [(info: ElementInfo, ref: T, order: Int)], max: Int, query: String?) -> [(info: ElementInfo, ref: T, order: Int)] {
+        let pool = query.map { q in found.filter { matches($0.info, query: q) } } ?? found
+        return Array(pool.sorted { ($0.info.priority, $0.order) < ($1.info.priority, $1.order) }.prefix(max))
+            .sorted { $0.order < $1.order }
+    }
+
+    /// `query`: list only elements matching it (see `matches`), searched over the whole walk,
+    /// including ones scrolled out of the window.
+    static func snapshot(_ target: AgentTarget, maxElements: Int, query: String? = nil) throws -> Snapshot {
         guard let app = target.app else { throw Failure.noApp }
         let window = try window(of: target)
         let root = read(window, children: true)
         let winInfo = root.info
+        let query = query.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
         var found: [(info: ElementInfo, ref: AXUIElement, order: Int)] = []
         // Breadth-first, in document order; `next` walks the queue instead of removing from its front.
         var queue: [AXUIElement] = root.children
@@ -130,16 +159,21 @@ enum Perception {
             visited += 1
             let r = read(el, children: true)
             // Action names cost another call each, so only for elements still in the running.
-            if el != window, let i = r.info, onScreenAndNamed(i, in: winInfo?.frame) {
-                let full = i.with(actions: actions(el))
-                if full.priority < 2 { found.append((full, el, found.count)) }
+            if el != window, let i = r.info {
+                if let query {
+                    // A search: every match, on screen or scrolled out of view.
+                    if onScreenAndNamed(i, in: nil), matches(i, query: query) {
+                        found.append((i.with(actions: actions(el)), el, found.count))
+                    }
+                } else if onScreenAndNamed(i, in: winInfo?.frame) {
+                    let full = i.with(actions: actions(el))
+                    if full.priority < 2 { found.append((full, el, found.count)) }
+                }
             }
             queue.append(contentsOf: r.children)
         }
         // Keep the most useful elements, then put them back in reading order.
-        let kept = found.sorted { ($0.info.priority, $0.order) < ($1.info.priority, $1.order) }
-            .prefix(maxElements)
-            .sorted { $0.order < $1.order }
+        let kept = pick(found, max: maxElements, query: query)
         return Snapshot(appName: app.localizedName ?? "", bundleID: app.bundleIdentifier ?? "",
                         pid: target.pid, windowTitle: winInfo?.title ?? "",
                         windowFrame: winInfo?.frame ?? .zero,

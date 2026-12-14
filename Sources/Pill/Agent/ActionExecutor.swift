@@ -42,7 +42,10 @@ extension ToolRouter {
         return r ?? target()
     }
 
-    func retarget(_ t: AgentTarget) { lock.lock(); _retarget = t; lock.unlock() }
+    func retarget(_ t: AgentTarget) {
+        lock.lock(); _retarget = t; lock.unlock()
+        Perception.exposeWebContent(t.pid)
+    }
 
     // MARK: Policy gate
 

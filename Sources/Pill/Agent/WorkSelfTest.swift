@@ -73,6 +73,17 @@ extension AppDelegate {
         print("SELFTEST work key unknown=[\(badKey.text)] two=[\(twoKeys.isError)]")
 
         freshWatchdog()
+        // 4b. observe with a query lists only matching elements; their IDs work like any others.
+        let found = await client.tool("observe", ["query": "PRESS", "max_elements": 10])
+        let hits = found.json?["elements"] as? [[String: Any]] ?? []
+        let hitPress = hits.first { $0["title"] as? String == "Press me" }?["id"] as? String ?? "-"
+        let q0 = window.presses
+        let queryClick = await client.tool("click", ["element_id": hitPress])
+        let byRole = (await client.tool("observe", ["query": "securetextfield"])).json?["elements"] as? [[String: Any]] ?? []
+        let none = (await client.tool("observe", ["query": "no such thing"])).json?["elements"] as? [[String: Any]] ?? []
+        print("SELFTEST work observe-query hits=\(hits.map { ($0["title"] ?? $0["value"]) as? String ?? "?" }) press=\(hitPress) by-role=\(byRole.count) none=\(none.count) click-error=\(queryClick.isError)\(queryClick.isError ? " [\(queryClick.text.prefix(80))]" : "") presses+\(window.presses - q0)")
+
+        freshWatchdog()
         // 5. No answer within the timeout counts as denied, and the prompt is cleared.
         router.approvalTimeout = 1
         silent = true
