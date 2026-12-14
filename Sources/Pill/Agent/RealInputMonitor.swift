@@ -54,12 +54,16 @@ final class RealInputMonitor: @unchecked Sendable {
     /// (`keyWindowIsTask`); a click or scroll when the topmost window under it (`hit`, from
     /// `windowHit(at:)`) is the task's window (`taskWindow`, its CGWindowID; when that's unknown,
     /// any of the app's windows). Input into the app's other windows, or other apps, doesn't.
+    /// A popup over the task's window that counts as Claude's (`TaskWindow.popupCounts`;
+    /// `popupWindow`, its CGWindowID) is part of it: a click or scroll there pauses too, and for a key
+    /// the caller counts it as the task's key window.
     static func pausesTask(_ kind: Input.Kind, frontmost: pid_t?, keyWindowIsTask: Bool, hit: Hit?,
-                           target: pid_t, taskWindow: Int?) -> Bool {
+                           target: pid_t, taskWindow: Int?, popupWindow: Int? = nil) -> Bool {
         switch kind {
         case .key: return frontmost == target && keyWindowIsTask
         case .click, .scroll:
             guard let hit, hit.pid == target else { return false }
+            if let popupWindow, hit.number == popupWindow { return true }
             return taskWindow.map { $0 == hit.number } ?? true
         }
     }
@@ -104,9 +108,12 @@ final class RealInputMonitor: @unchecked Sendable {
     /// Whether the task's window is its app's key window, for a key typed while that app is in
     /// front. Asked through Accessibility (briefly), else from the window list; true when the
     /// task's window isn't known (any key into the app counts, as before). Main thread.
+    /// `popup`: Claude's popup over the task's window, which counts as it.
     @MainActor
-    static func keyWindowIsTask(_ target: AgentTarget, list: () -> [[String: Any]]) -> Bool {
+    static func keyWindowIsTask(_ target: AgentTarget, popup: TaskPopup? = nil, list: () -> [[String: Any]]) -> Bool {
+        let popup = popup.flatMap { $0.pid == target.pid ? $0 : nil }
         if target.pid == getpid() {
+            if let n = popup?.windowNumber, NSApp.keyWindow?.windowNumber == n { return true }
             guard let id = taskWindowID(target) else { return true }
             return NSApp.keyWindow?.windowNumber == id
         }
@@ -116,7 +123,7 @@ final class RealInputMonitor: @unchecked Sendable {
             var v: AnyObject?
             if AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &v) == .success,
                let v, CFGetTypeID(v) == AXUIElementGetTypeID() {
-                return CFEqual(v, w)
+                return CFEqual(v, w) || popup.map { CFEqual(v, $0.element) } == true
             }
         }
         guard let id = target.windowID, let front = frontWindow(of: target.pid, in: list()) else { return true }
@@ -125,20 +132,22 @@ final class RealInputMonitor: @unchecked Sendable {
 
     /// `pausesTask` for a live event, with the frontmost app, its key window and the window under
     /// the point. Main thread.
+    /// `popup`: Claude's popup over the task's window (`ToolRouter.currentPopup`).
     @MainActor
-    static func pausesTask(_ input: Input, target: AgentTarget) -> Bool {
+    static func pausesTask(_ input: Input, target: AgentTarget, popup: TaskPopup? = nil) -> Bool {
         let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
         let list = { CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? [] }
         if input.kind == .key {
             guard front == target.pid else { return false }
-            return pausesTask(.key, frontmost: front, keyWindowIsTask: keyWindowIsTask(target, list: list), hit: nil,
+            return pausesTask(.key, frontmost: front, keyWindowIsTask: keyWindowIsTask(target, popup: popup, list: list), hit: nil,
                               target: target.pid, taskWindow: nil)
         }
         let skip = Set(NSApp.windows.filter(\.ignoresMouseEvents).map(\.windowNumber))
         let hit = windowHit(at: input.location, in: list(), skip: skip)
         // Pill's own windows other than the test window (the pill) are no task's.
         let id = taskWindowID(target) ?? (hit?.pid == getpid() ? -1 : nil)
-        return pausesTask(input.kind, frontmost: front, keyWindowIsTask: false, hit: hit, target: target.pid, taskWindow: id)
+        return pausesTask(input.kind, frontmost: front, keyWindowIsTask: false, hit: hit, target: target.pid, taskWindow: id,
+                          popupWindow: popup.flatMap { $0.pid == target.pid ? $0.windowNumber : nil })
     }
 
     var onPanic: (() -> Void)?

@@ -92,6 +92,15 @@ enum Perception {
         /// Kept elements in document order, with their live references.
         let elements: [(info: ElementInfo, ref: AXUIElement)]
         let truncated: Bool
+        /// A popup over the window (`ToolRouter.popup(in:)`), whose elements come first in `elements`.
+        var popup: Popup? = nil
+
+        struct Popup {
+            let title: String
+            let frame: CGRect
+            /// How many of `elements`, from the start, are the popup's.
+            let count: Int
+        }
 
         /// Changes when anything the model could see changes; used to wait for the UI to settle.
         var digest: Int {

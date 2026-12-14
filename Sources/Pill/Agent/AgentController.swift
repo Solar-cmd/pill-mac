@@ -59,7 +59,9 @@ enum AgentMode: String {
             If they ask you to do something (a task), carry it out in the app that's in front (or one \
             you open with the app tool). You work in one window of that app, named at the start; the \
             app may also have the user's own windows, so never act in a window you didn't start in or \
-            open yourself. You work in the background while the user keeps using their \
+            open yourself. A popup your action opens over your window (a command bar, a dialog) is part \
+            of it: observe lists its elements first, and keys and type go to it. \
+            You work in the background while the user keeps using their \
             computer, so prefer element_id actions (click, type, scroll, plain keys): they never take \
             the screen. On long pages, observe with query to find an element the list leaves out. \
             Pill checks every action against its safety rules and may \
@@ -356,7 +358,7 @@ final class AgentController {
            Date().timeIntervalSince(last.at) < 0.3 {
             return last.pauses
         }
-        let pauses = RealInputMonitor.pausesTask(event, target: target)
+        let pauses = RealInputMonitor.pausesTask(event, target: target, popup: router?.currentPopup)
         lastDecision = (event, Date(), pauses)
         return pauses
     }

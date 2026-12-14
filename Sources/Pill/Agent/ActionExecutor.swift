@@ -45,6 +45,7 @@ extension ToolRouter {
     func retarget(_ t: AgentTarget) {
         lock.lock(); _retarget = t; lock.unlock()
         Perception.exposeWebContent(t.pid)
+        noteStartWindows(t.pid)       // popups already open in the app are never Claude's
     }
 
     // MARK: Policy gate
@@ -188,10 +189,10 @@ extension ToolRouter {
             // The window as it was after a press that did nothing: the pointer click's "before".
             var afterPress: Perception.Snapshot?
             if canPress {
-                let before = try? Perception.snapshot(t, maxElements: 300)
+                let before = lookSnapshot(t)
                 if isCancelled { return .error(ToolError("the task was stopped")) }
                 let err = AXUIElementPerformAction(el.ref, kAXPressAction as CFString)
-                afterPress = Self.settled(t, watching: el.ref)
+                afterPress = settledLook(t, watching: el.ref)
                 let changed = Self.changes(before, afterPress)
                 // Apps often report a failure for a press that worked (Pill's own windows always
                 // do), so what the window did decides, not the error code.
@@ -224,13 +225,13 @@ extension ToolRouter {
         guard t.app != nil else { return .error(ToolError("the app is no longer running")) }
         note.extra["method"] = "pointer"
         let count = style.count
-        let before = known ?? (try? Perception.snapshot(t, maxElements: 300))
+        let before = known ?? lookSnapshot(t)
         var menuOpen = false
         return borrowScreen(t, note: note, keepFront: { menuOpen }) { interrupted in
             if isCancelled { return .error(ToolError("the task was stopped")) }
             // Only ever click the task's window: if another window covers that spot (another app's,
             // or another of this app's, which may be the user's), don't.
-            guard Self.lands(at: p, in: t) else {
+            guard Self.lands(at: p, in: t, popup: popupNumber(t)) else {
                 return .error(ToolError("another window covers that spot, so Pill didn't click; observe again"))
             }
             if let label = style.label { showLabeled(label, at: p) } else { showAction(at: p) }
@@ -290,7 +291,7 @@ extension ToolRouter {
                 if !style.modifiers.isEmpty { out["modifiers"] = style.modifiers }
                 if style.holdMs > 0 { out["held_ms"] = held }
             }
-            out["changed"] = Self.changes(before, Self.settled(t))
+            out["changed"] = Self.changes(before, settledLook(t))
             return .json(out)
         }
     }
@@ -560,7 +561,7 @@ extension ToolRouter {
                 }
             }
         }
-        let before = try? Perception.snapshot(t, maxElements: 300)
+        let before = lookSnapshot(t)
 
         let modifiers: CGEventFlags = [.maskCommand, .maskControl, .maskAlternate]
         let plain = flags.intersection(modifiers).isEmpty
@@ -571,14 +572,14 @@ extension ToolRouter {
             if keysReach(t) {
                 postKey(code, flags: flags, pid: t.pid)
                 note.extra["method"] = "keys"
-                return .json(["pressed": combo, "method": "keys", "changed": Self.changes(before, Self.settled(t))])
+                return .json(["pressed": combo, "method": "keys", "changed": Self.changes(before, settledLook(t))])
             }
             // Return or space on a focused button: press it through Accessibility instead.
             if ["return", "enter", "space"].contains(combo), let button = focusedEl, focused?.role == "AXButton",
                focused?.actions.contains("AXPress") == true,
                AXUIElementPerformAction(button, kAXPressAction as CFString) == .success {
                 note.extra["method"] = "AXPress"
-                return .json(["pressed": combo, "method": "AXPress (focused button)", "changed": Self.changes(before, Self.settled(t, watching: button))])
+                return .json(["pressed": combo, "method": "AXPress (focused button)", "changed": Self.changes(before, settledLook(t, watching: button))])
             }
         }
         // Shortcuts with ⌘/⌃/⌥ only reach the app in front, and plain keys only its key window:
@@ -588,7 +589,9 @@ extension ToolRouter {
             let fr = Policy.Request(kind: .appActivate, bundleID: req.bundleID, appName: req.appName, windowTitle: req.windowTitle)
             if let e = gate(fr, action: "bring \(req.appName) forward to press \(combo)", note: note) { return .error(e) }
         }
-        return borrowScreen(t, note: note, focusWindow: true) { interrupted in
+        // A popup over the task's window keeps the keys: focusing the window under it would close it.
+        let keepPopup = popup(in: t) != nil
+        return borrowScreen(t, note: note, focusWindow: !keepPopup) { interrupted in
             guard NSWorkspace.shared.frontmostApplication?.processIdentifier == t.pid else {
                 return .error(ToolError("\(req.appName) couldn't be brought to the front, so \(combo) wasn't pressed"))
             }
@@ -609,7 +612,7 @@ extension ToolRouter {
             if plain {
                 postKey(code, flags: flags, pid: t.pid)
                 note.extra["method"] = "keys-window"
-                return .json(["pressed": combo, "method": "keys (your window brought forward)", "changed": Self.changes(before, Self.settled(t))])
+                return .json(["pressed": combo, "method": "keys (your window brought forward)", "changed": Self.changes(before, settledLook(t))])
             }
             let src = CGEventSource(stateID: .privateState)
             for down in [true, false] {
@@ -618,7 +621,7 @@ extension ToolRouter {
                 PillEvent.tagged(e).post(tap: .cghidEventTap)
             }
             note.extra["method"] = "keys-front"
-            return .json(["pressed": combo, "method": "keys (app in front)", "changed": Self.changes(before, Self.settled(t))])
+            return .json(["pressed": combo, "method": "keys (app in front)", "changed": Self.changes(before, settledLook(t))])
         }
     }
 
