@@ -60,11 +60,16 @@ extension ToolRouter {
             .compactMap { $0 }.joined(separator: " · ")
         let rules = self.rules()
         let context = Policy.Context(mode: mode, approvedApps: approvedApps, secureInput: IsSecureEventInputEnabled(),
-                                     screenLocked: Self.screenLocked(), rules: rules)
+                                     screenLocked: Self.screenLocked(), rules: rules, auto: autoMode)
         switch Policy.evaluate(r, context) {
         case .allow:
             note.decision = "allow"
             note.approver = rules.contains(r.ruleKey) || rules.contains(r.appRuleKey) ? "rule" : "policy"
+            return nil
+        case .autoAllow:
+            note.decision = "auto"
+            note.approver = "auto"
+            approvedApps.insert(r.bundleID)
             return nil
         case .deny(let why):
             note.decision = "deny"

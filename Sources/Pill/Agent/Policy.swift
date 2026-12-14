@@ -18,6 +18,8 @@ enum Policy {
         /// Needs the user. `alwaysable`: the user may allow this kind of action here from now on.
         case ask(reason: String, risk: Risk, alwaysable: Bool)
         case deny(String)
+        /// Auto mode skipped a prompt that would have been `.ask(reason:)`. Logged, never shown.
+        case autoAllow(reason: String)
     }
 
     /// The element an action is aimed at, as Accessibility describes it.
@@ -50,6 +52,8 @@ enum Policy {
         var screenLocked = false
         /// Saved "always allow" rules (Request.ruleKey / appRuleKey values).
         var rules: Set<String> = []
+        /// Auto mode: every `.ask` becomes `.autoAllow`. Deny rules still run first.
+        var auto = false
     }
 
     // MARK: Lists
@@ -98,6 +102,12 @@ enum Policy {
     // MARK: Evaluate
 
     static func evaluate(_ r: Request, _ c: Context) -> Decision {
+        let d = baseDecision(r, c)
+        if c.auto, case .ask(let reason, _, _) = d { return .autoAllow(reason: reason) }
+        return d
+    }
+
+    private static func baseDecision(_ r: Request, _ c: Context) -> Decision {
         if c.mode == .point { return .deny("point mode can only look and point") }
         if c.screenLocked { return .deny("the screen is locked") }
         if let name = deniedApps[r.bundleID] { return .deny("Pill never acts in \(name)") }

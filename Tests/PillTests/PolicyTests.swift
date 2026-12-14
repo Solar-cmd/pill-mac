@@ -11,8 +11,8 @@ private func req(_ kind: Policy.Kind, app: String = te, name: String = "TextEdit
 }
 
 private func ctx(_ mode: Policy.Mode = .do, approved: Set<String> = [te], secure: Bool = false,
-                 locked: Bool = false, rules: Set<String> = []) -> Policy.Context {
-    .init(mode: mode, approvedApps: approved, secureInput: secure, screenLocked: locked, rules: rules)
+                 locked: Bool = false, rules: Set<String> = [], auto: Bool = false) -> Policy.Context {
+    .init(mode: mode, approvedApps: approved, secureInput: secure, screenLocked: locked, rules: rules, auto: auto)
 }
 
 private func isAsk(_ d: Policy.Decision, risk: Policy.Risk? = nil, alwaysable: Bool? = nil) -> Bool {
@@ -104,4 +104,27 @@ private func isDeny(_ d: Policy.Decision) -> Bool { if case .deny = d { true } e
 @Test func combosNormalize() {
     #expect(Policy.normalize("Shift+Command+T") == "cmd+shift+t")
     #expect(Policy.normalize("alt+ctrl+backspace") == "ctrl+option+delete")
+}
+
+@Test func autoAllowsEveryAsk() {
+    let requests = [req(.click, label: "Delete"), req(.pointerClick), req(.appQuit), req(.key, combo: "cmd+q"),
+                    req(.appActivate), req(.click, label: "Bold")]
+    for r in requests {
+        guard case .ask(let reason, _, _) = Policy.evaluate(r, ctx(approved: [])) else {
+            Issue.record("\(r.kind) should ask when auto is off"); continue
+        }
+        #expect(Policy.evaluate(r, ctx(approved: [], auto: true)) == .autoAllow(reason: reason), "\(r.kind)")
+    }
+}
+
+@Test func autoNeverBypassesDeny() {
+    #expect(isDeny(Policy.evaluate(req(.type, secure: true, text: "x"), ctx(auto: true))))
+    #expect(isDeny(Policy.evaluate(req(.click, app: "com.apple.Terminal", name: "Terminal"), ctx(auto: true))))
+    #expect(isDeny(Policy.evaluate(req(.type, role: "AXTextField", label: "Card", text: "4242 4242 4242 4242"), ctx(auto: true))))
+    #expect(isDeny(Policy.evaluate(req(.click), ctx(locked: true, auto: true))))
+    #expect(isDeny(Policy.evaluate(req(.click), ctx(.point, auto: true))))
+}
+
+@Test func autoKeepsPlainAllow() {
+    #expect(Policy.evaluate(req(.scroll), ctx(auto: true)) == .allow)
 }

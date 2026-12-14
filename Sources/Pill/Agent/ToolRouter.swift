@@ -18,6 +18,8 @@ final class ToolRouter: ToolProvider, @unchecked Sendable {
     var allowed = ToolRouter.pointTools
     /// What the policy treats this task as. Point mode can't act even if a tool slips through.
     var mode: Policy.Mode = .point
+    /// Auto mode (`/hands-free`): the policy skips every prompt except the never-allowed list.
+    var autoMode = false
     var target: () -> AgentTarget? = AgentTarget.frontmost
     /// Saved "always allow" rules.
     var rules: () -> Set<String> = { AllowRules.all }
