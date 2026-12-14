@@ -18,6 +18,7 @@ struct Watchdog {
     private var failures = 0
     private var lastAction = ""
     private var identical = 0
+    private var lastChanged = false
     private var noChange = 0
     private var changesSinceCheckpoint = 0
     let started: Date
@@ -66,9 +67,12 @@ struct Watchdog {
 
         guard mutating else { return nil }
         if !isError && changedAnything == true { changesSinceCheckpoint += 1 }
+        // A repeat only counts when the last try changed nothing: clicking "Next" through a
+        // 50-question test is progress, clicking the same dead button is a loop.
         let key = tool + "|" + argsKey
-        identical = key == lastAction ? identical + 1 : 1
+        identical = key == lastAction && !lastChanged ? identical + 1 : 1
         lastAction = key
+        lastChanged = !isError && changedAnything == true
         if identical >= maxIdentical { return "the same action was tried \(identical) times" }
 
         if !isError {

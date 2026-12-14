@@ -114,11 +114,11 @@ extension AppDelegate {
         router.waitWhilePaused = { true }
         print("SELFTEST work pause ran-while-paused=\(whilePaused) ran-after=\(window.presses - held0) held-error=\(held.isError) gave-up=[\(gaveUp.text.prefix(60))]")
 
-        // 6c. Loops and budgets: the same action three times trips it; then only finish runs.
+        // 6c. Loops and budgets: the same action three times, changing nothing, trips it; then only finish runs.
         var limits: [String] = []
         router.onLimit = { limits.append($0) }
         router.resetWatchdog()
-        for _ in 0..<3 { _ = await client.tool("click", ["element_id": pressID]) }
+        for _ in 0..<3 { _ = await client.tool("key", ["combo": "f5"]) }
         let blocked = await client.tool("observe", [:])
         router.resetWatchdog(maxSteps: 2)
         _ = await client.tool("observe", [:]); _ = await client.tool("observe", [:])

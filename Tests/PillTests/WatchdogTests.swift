@@ -33,13 +33,21 @@ import Testing
 
 @Test func sameActionThreeTimes() {
     var w = Watchdog()
-    #expect(w.record(tool: "click", argsKey: "e1", mutating: true, isError: false, changedAnything: true, image: false) == nil)
-    #expect(w.record(tool: "click", argsKey: "e1", mutating: true, isError: false, changedAnything: true, image: false) == nil)
-    #expect(w.record(tool: "click", argsKey: "e1", mutating: true, isError: false, changedAnything: true, image: false)?.contains("same action") == true)
-    var v = Watchdog()
-    _ = v.record(tool: "click", argsKey: "e1", mutating: true, isError: false, changedAnything: true, image: false)
-    _ = v.record(tool: "click", argsKey: "e2", mutating: true, isError: false, changedAnything: true, image: false)
-    #expect(v.record(tool: "click", argsKey: "e1", mutating: true, isError: false, changedAnything: true, image: false) == nil)
+    #expect(w.record(tool: "click", argsKey: "e1", mutating: true, isError: false, changedAnything: false, image: false) == nil)
+    #expect(w.record(tool: "click", argsKey: "e1", mutating: true, isError: false, changedAnything: false, image: false) == nil)
+    #expect(w.record(tool: "click", argsKey: "e1", mutating: true, isError: false, changedAnything: false, image: false)?.contains("same action") == true)
+}
+
+/// Clicking "Next" again and again is fine while each click changes the screen.
+@Test func repeatingAnActionThatChangesThingsIsNotALoop() {
+    var w = Watchdog()
+    for _ in 0..<20 {
+        #expect(w.record(tool: "click", argsKey: "next", mutating: true, isError: false, changedAnything: true, image: false) == nil)
+    }
+    // Once it stops changing anything, the same click trips after three tries.
+    #expect(w.record(tool: "click", argsKey: "next", mutating: true, isError: false, changedAnything: false, image: false) == nil)
+    #expect(w.record(tool: "click", argsKey: "next", mutating: true, isError: false, changedAnything: false, image: false) == nil)
+    #expect(w.record(tool: "click", argsKey: "next", mutating: true, isError: false, changedAnything: false, image: false)?.contains("same action") == true)
 }
 
 @Test func nothingChanging() {
