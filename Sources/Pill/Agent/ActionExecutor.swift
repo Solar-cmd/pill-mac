@@ -806,6 +806,7 @@ extension ToolRouter {
             // Bringing an app forward needs the screen: borrowed once the user is idle, and the
             // app they were in goes back in front afterwards; later tools act in this app.
             let previous = DispatchQueue.main.sync { NSWorkspace.shared.frontmostApplication?.processIdentifier }
+            let before = currentTarget()
             var pid = running?.processIdentifier
             // The window to work in: the one asked for; in the app already being worked in, the
             // task's own window (never whichever one the user is in); else the app's front window.
@@ -853,6 +854,8 @@ extension ToolRouter {
             if previous != pid {
                 out["note"] = "\(display) came forward briefly and the user's app is back in front; later tools act in \(display) in the background"
             }
+            // Moving into another app: its guide, if it has one.
+            if before?.pid != pid, let guide = AppGuides.guide(for: id) { out["app_guide"] = guide }
             return .json(out)
         }
     }

@@ -287,7 +287,8 @@ final class AgentController {
             let router = session.router
             let context = await Task.detached { () -> String? in
                 guard let t = router.pinWindow(), let app = t.app?.localizedName else { return nil }
-                return TaskWindow.context(app: app, title: (try? Perception.window(of: t)).flatMap(Perception.title(of:)))
+                return TaskWindow.context(app: app, title: (try? Perception.window(of: t)).flatMap(Perception.title(of:)),
+                                          bundleID: t.app?.bundleIdentifier)
             }.value
             guard self.session === session else { return }
             let runner = AgentRunner()

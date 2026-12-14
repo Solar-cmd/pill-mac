@@ -91,11 +91,13 @@ enum TaskWindow {
         return first
     }
 
-    /// The opening context for a task: which window it works in.
-    static func context(app: String, title: String?) -> String {
+    /// The opening context for a task: which window it works in, and the app's guide if it has
+    /// one (`AppGuides`).
+    static func context(app: String, title: String?, bundleID: String? = nil) -> String {
         let shown = title.flatMap { $0.isEmpty ? nil : "“\($0)”" } ?? "its front window (untitled)"
-        return "Your window: \(app) — \(shown). The user may be using other windows of \(app) meanwhile; "
+        let window = "Your window: \(app) — \(shown). The user may be using other windows of \(app) meanwhile; "
             + "work only in this window (or one your own action opens), never in theirs."
+        return AppGuides.guide(for: bundleID).map { "\(window)\n\nNotes for \(app):\n\($0)" } ?? window
     }
 }
 
