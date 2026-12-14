@@ -37,6 +37,11 @@ struct ElementInfo {
         return 2
     }
 
+    func with(actions: [String]) -> ElementInfo {
+        ElementInfo(role: role, subrole: subrole, title: title, detail: detail, value: value, frame: frame,
+                    enabled: enabled, focused: focused, actions: actions)
+    }
+
     func json(id: String) -> [String: Any] {
         var o: [String: Any] = ["id": id, "role": role.replacingOccurrences(of: "AX", with: "")]
         if let subrole { o["subrole"] = subrole.replacingOccurrences(of: "AX", with: "") }
@@ -89,8 +94,15 @@ enum Perception {
 
     enum Failure: Error { case noApp, noWindow, notTrusted }
 
+    /// Elements read from an app's tree don't inherit the app element's timeout; this sets the
+    /// default for all of them (instead of 6 s), so a hung app can't stall the walk at each child.
+    private static let defaultTimeout: Void = {
+        AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 1.0)
+    }()
+
     static func window(of target: AgentTarget) throws -> AXUIElement {
         guard AXIsProcessTrusted() else { throw Failure.notTrusted }
+        _ = defaultTimeout
         let app = AXUIElementCreateApplication(target.pid)
         AXUIElementSetMessagingTimeout(app, 1.0)
         let windows = (attr(app, kAXWindowsAttribute) as? [AXUIElement]) ?? []
@@ -112,17 +124,24 @@ enum Perception {
     static func snapshot(_ target: AgentTarget, maxElements: Int) throws -> Snapshot {
         guard let app = target.app else { throw Failure.noApp }
         let window = try window(of: target)
-        let winInfo = info(window)
+        let root = read(window, children: true)
+        let winInfo = root.info
         var found: [(info: ElementInfo, ref: AXUIElement, order: Int)] = []
-        var queue: [AXUIElement] = [window]
-        var visited = 0
-        while !queue.isEmpty, visited < maxVisited {
-            let el = queue.removeFirst()
+        // Breadth-first, in document order; `next` walks the queue instead of removing from its front.
+        var queue: [AXUIElement] = root.children
+        var next = 0
+        var visited = 1
+        while next < queue.count, visited < maxVisited {
+            let el = queue[next]
+            next += 1
             visited += 1
-            if el != window, let i = info(el), keep(i, in: winInfo?.frame) {
-                found.append((i, el, found.count))
+            let r = read(el, children: true)
+            // Action names cost another call each, so only for elements still in the running.
+            if el != window, let i = r.info, onScreenAndNamed(i, in: winInfo?.frame) {
+                let full = i.with(actions: actions(el))
+                if full.priority < 2 { found.append((full, el, found.count)) }
             }
-            if let kids = attr(el, kAXChildrenAttribute) as? [AXUIElement] { queue.append(contentsOf: kids) }
+            queue.append(contentsOf: r.children)
         }
         // Keep the most useful elements, then put them back in reading order.
         let kept = found.sorted { ($0.info.priority, $0.order) < ($1.info.priority, $1.order) }
@@ -135,26 +154,80 @@ enum Perception {
                         truncated: found.count > maxElements || visited >= maxVisited)
     }
 
-    /// Visible, sized, and either interactive or labelled. Unlabelled containers are walked
-    /// through but not listed.
-    private static func keep(_ i: ElementInfo, in window: CGRect?) -> Bool {
-        guard i.frame.width >= 1, i.frame.height >= 1 else { return false }
-        if let window, !window.intersects(i.frame) { return false }
-        if ["AXGroup", "AXScrollArea", "AXSplitGroup", "AXLayoutArea", "AXUnknown"].contains(i.role) { return false }
-        return i.priority < 2
+    /// A cheap fingerprint of the target window, for polling while it settles: which window and
+    /// its title, how many top-level children it has, the focused element and its value, and the
+    /// acted-on element's value, title and enabled state. A handful of calls where `snapshot`
+    /// walks the whole tree; it only says when to take the snapshot, which is what gets compared.
+    static func glance(_ target: AgentTarget, watching acted: AXUIElement? = nil) -> Int {
+        var h = Hasher()
+        guard let window = try? window(of: target) else { h.combine("no window"); return h.finalize() }
+        h.combine(CFHash(window))
+        h.combine(attr(window, kAXTitleAttribute) as? String)
+        h.combine((attr(window, kAXChildrenAttribute) as? [AXUIElement])?.count ?? -1)
+        let focused = attr(AXUIElementCreateApplication(target.pid), kAXFocusedUIElementAttribute)
+        if let focused, CFGetTypeID(focused) == AXUIElementGetTypeID() {
+            h.combine(CFHash(focused))
+            hash(attr(focused as! AXUIElement, kAXValueAttribute), into: &h)
+        } else {
+            h.combine("no focus")
+        }
+        if let acted {
+            for name in [kAXValueAttribute, kAXTitleAttribute, kAXEnabledAttribute] { hash(attr(acted, name), into: &h) }
+        }
+        return h.finalize()
     }
 
+    /// Strings in full (CFHash looks at only part of a long one), numbers by value.
+    private static func hash(_ v: AnyObject?, into h: inout Hasher) {
+        switch v {
+        case nil: h.combine(0)
+        case let s as String: h.combine(s)
+        case let n as NSNumber: h.combine(n.stringValue)
+        case let v?: h.combine(CFHash(v))
+        }
+    }
+
+    /// Visible, sized, and not a plain container. Listed only if also interactive or labelled
+    /// (`priority < 2`, which needs the actions); unlabelled containers are walked through.
+    private static func onScreenAndNamed(_ i: ElementInfo, in window: CGRect?) -> Bool {
+        guard i.frame.width >= 1, i.frame.height >= 1 else { return false }
+        if let window, !window.intersects(i.frame) { return false }
+        return !["AXGroup", "AXScrollArea", "AXSplitGroup", "AXLayoutArea", "AXUnknown"].contains(i.role)
+    }
+
+    private static let infoNames = [kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute,
+                                    kAXValueAttribute, kAXPositionAttribute, kAXSizeAttribute, kAXEnabledAttribute,
+                                    kAXFocusedAttribute]
+    private static let infoAttributes = infoNames as CFArray
+    private static let walkAttributes = (infoNames + [kAXChildrenAttribute]) as CFArray
+
+    /// An element with its actions, as tools see it; nil if it can't be read.
     static func info(_ el: AXUIElement) -> ElementInfo? {
-        let names = [kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute,
-                     kAXValueAttribute, kAXPositionAttribute, kAXSizeAttribute, kAXEnabledAttribute,
-                     kAXFocusedAttribute] as CFArray
+        read(el, children: false).info?.with(actions: actions(el))
+    }
+
+    static func actions(_ el: AXUIElement) -> [String] {
+        var names: CFArray?
+        AXUIElementCopyActionNames(el, &names)
+        return (names as? [String]) ?? []
+    }
+
+    /// One batched read of an element's attributes (no actions yet) and, if asked, its children.
+    private static func read(_ el: AXUIElement, children: Bool) -> (info: ElementInfo?, children: [AXUIElement]) {
         var values: CFArray?
-        guard AXUIElementCopyMultipleAttributeValues(el, names, [], &values) == .success,
-              let v = values as? [AnyObject], v.count == 9, let role = v[0] as? String else { return nil }
-        var actionNames: CFArray?
-        AXUIElementCopyActionNames(el, &actionNames)
+        let count = infoNames.count + (children ? 1 : 0)
+        guard AXUIElementCopyMultipleAttributeValues(el, children ? walkAttributes : infoAttributes, [], &values) == .success,
+              let v = values as? [AnyObject], v.count == count else {
+            return (nil, children ? (attr(el, kAXChildrenAttribute) as? [AXUIElement]) ?? [] : [])
+        }
+        var kids: [AXUIElement] = []
+        if children {
+            if let k = v[infoNames.count] as? [AXUIElement] { kids = k }
+            else if !hasNone(v[infoNames.count]) { kids = (attr(el, kAXChildrenAttribute) as? [AXUIElement]) ?? [] }
+        }
+        guard let role = v[0] as? String else { return (nil, kids) }
         let secure = role == "AXSecureTextField" || (v[1] as? String) == "AXSecureTextField"
-        return ElementInfo(
+        let info = ElementInfo(
             role: role,
             subrole: v[1] as? String,
             title: v[2] as? String,
@@ -165,8 +238,18 @@ enum Perception {
             frame: CGRect(origin: point(v[5]) ?? .zero, size: size(v[6]) ?? .zero),
             enabled: (v[7] as? Bool) ?? true,
             focused: (v[8] as? Bool) ?? false,
-            actions: (actionNames as? [String]) ?? []
+            actions: []
         )
+        return (info, kids)
+    }
+
+    /// A batched read's answer for an attribute the element simply lacks (as opposed to an error
+    /// worth asking again for on its own).
+    private static func hasNone(_ v: AnyObject) -> Bool {
+        guard CFGetTypeID(v) == AXValueGetTypeID(), AXValueGetType(v as! AXValue) == .axError else { return false }
+        var err = AXError.success
+        guard AXValueGetValue(v as! AXValue, .axError, &err) else { return false }
+        return err == .noValue || err == .attributeUnsupported
     }
 
     static func attr(_ el: AXUIElement, _ name: String) -> AnyObject? {
