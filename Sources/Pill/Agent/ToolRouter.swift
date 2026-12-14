@@ -68,7 +68,23 @@ final class ToolRouter: ToolProvider, @unchecked Sendable {
     private let reads = DispatchQueue(label: "pill.agent.reads", attributes: .concurrent)
     private let mutations = DispatchQueue(label: "pill.agent.mutations")
 
-    var specs: [ToolSpec] { Self.allSpecs.filter { allowed.contains($0.name) } }
+    /// What tools/list shows: the allowed tools, described for this task's mode.
+    var specs: [ToolSpec] { Self.specs(auto: autoMode).filter { allowed.contains($0.name) } }
+
+    /// Every tool. In auto mode nothing waits for the user's approval, so the help doesn't say it does.
+    static func specs(auto: Bool) -> [ToolSpec] { auto ? autoSpecs : allSpecs }
+
+    /// Auto-mode help for the tools whose ask-mode help mentions approval; the rest are unchanged.
+    static let autoHelp: [String: String] = [
+        "click": "Click an element from the latest observe (pressed through Accessibility, so the user's pointer doesn't move). Give x and y only when there's no element; that moves the user's pointer, then puts it back. Returns what changed.",
+        "key": "Press a key or shortcut in the app, e.g. return, escape, tab, down, cmd+a, cmd+shift+s, f5. Shortcuts that close or quit things run straight away, so use them only when the task needs them.",
+        "app": "Open, bring forward, hide or quit an app. Later tools act in that app. These run straight away.",
+    ]
+
+    static let autoSpecs: [ToolSpec] = allSpecs.map { spec in
+        guard let help = autoHelp[spec.name] else { return spec }
+        return ToolSpec(mutates: spec.mutates, name: spec.name, help: help, params: spec.params)
+    }
 
     static let allSpecs: [ToolSpec] = [
         ToolSpec(mutates: false, name: "observe",
