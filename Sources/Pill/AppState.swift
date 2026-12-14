@@ -230,7 +230,11 @@ final class AppState: ObservableObject {
 
     /// Typing a reply leaves the previous answer on screen (dimmed) until it's sent.
     /// Replacing or deleting the answered message keeps its tag; Delete at the start removes it.
+    /// Typing a slash command over it drops the tag, so `/new` runs instead of becoming `/work /new`.
     func inputEdited(_ s: String) {
+        if Self.slashReplacesAnswered(chip: chip, showingAnswered: showingAnsweredMessage, newText: s) {
+            chip = nil
+        }
         // "/screen " (a whole command then a space) turns into a tag as you type.
         if chip == nil, s.hasPrefix("/"), let sp = s.firstIndex(of: " ") {
             let name = s[s.index(after: s.startIndex)..<sp].lowercased()
@@ -243,6 +247,11 @@ final class AppState: ObservableObject {
         hintIndex = 0
         hintStart = 0
         if isCommandOutput, !s.isEmpty { clearCommandOutput() }
+    }
+
+    /// A tagged answered message is being replaced by text starting with "/": a command, not a reply.
+    static func slashReplacesAnswered(chip: String?, showingAnswered: Bool, newText: String) -> Bool {
+        chip != nil && showingAnswered && newText.hasPrefix("/")
     }
 
     // MARK: Streaming: batch words into ~30 UI updates per second instead of one per token.

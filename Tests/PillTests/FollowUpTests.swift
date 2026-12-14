@@ -126,3 +126,33 @@ private func sendWork(_ state: AppState, _ text: String) {
     state.submit()
     #expect(calls().map(\.0) == ["Open Safari", "Open Mail"])
 }
+
+// A slash command typed over the answered tagged message drops the tag and opens the command
+// list, so `/new` runs instead of going out as `/work /new`. Delete still keeps the tag.
+@MainActor @Test func slashCommandOverAnsweredMessageDropsTag() {
+    let (state, _, _) = answeredWorkPill()
+    state.inputEdited("/new")
+    #expect(state.chip == nil)
+    #expect(state.input == "/new")
+    #expect(state.hintsOpen)
+    #expect(state.commandHints.map(\.name).contains("new"))
+
+    let (state2, _, _) = answeredWorkPill()
+    state2.inputEdited("")
+    #expect(state2.chip == "work")
+    #expect(state2.input == "")
+
+    // "/long " (whole command + space) over it becomes that command's tag.
+    let (state3, _, _) = answeredWorkPill()
+    state3.inputEdited("/long ")
+    #expect(state3.chip == "long")
+    #expect(state3.input == "")
+}
+
+@Test func slashReplacesAnsweredDecision() {
+    #expect(AppState.slashReplacesAnswered(chip: "work", showingAnswered: true, newText: "/stop"))
+    #expect(!AppState.slashReplacesAnswered(chip: "work", showingAnswered: true, newText: ""))
+    #expect(!AppState.slashReplacesAnswered(chip: "work", showingAnswered: true, newText: "now close it"))
+    #expect(!AppState.slashReplacesAnswered(chip: "work", showingAnswered: false, newText: "/stop"))
+    #expect(!AppState.slashReplacesAnswered(chip: nil, showingAnswered: true, newText: "/stop"))
+}
