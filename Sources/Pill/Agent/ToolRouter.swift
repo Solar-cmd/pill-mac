@@ -302,11 +302,25 @@ final class ToolRouter: ToolProvider, @unchecked Sendable {
 
     // MARK: Verification
 
-    /// Waits until the window's digest holds still for 150 ms (at most 800 ms), then snapshots.
-    static func settled(_ target: AgentTarget) -> Perception.Snapshot? {
+    /// Waits for the window to settle after an action, then returns a snapshot of it (at most
+    /// 800 ms in all). Walks the window right away, then polls a cheap `Perception.glance`
+    /// (window, focus, the acted-on element) until that holds still for 150 ms, and walks again.
+    /// If the two walks agree, the window held still all along; if not (something changed deeper
+    /// down), it goes on walking every 50 ms until the walks hold still for 150 ms, as it always did.
+    static func settled(_ target: AgentTarget, watching acted: AXUIElement? = nil) -> Perception.Snapshot? {
         let deadline = Date().addingTimeInterval(0.8)
-        var last = try? Perception.snapshot(target, maxElements: 300)
+        let first = try? Perception.snapshot(target, maxElements: 300)
+        var glance = Perception.glance(target, watching: acted)
         var stableSince = Date()
+        while Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.05)
+            let now = Perception.glance(target, watching: acted)
+            if now != glance { stableSince = Date(); glance = now }
+            else if Date().timeIntervalSince(stableSince) >= 0.15 { break }
+        }
+        var last = try? Perception.snapshot(target, maxElements: 300)
+        guard last?.digest != first?.digest else { return last }
+        stableSince = Date()
         while Date() < deadline {
             Thread.sleep(forTimeInterval: 0.05)
             let now = try? Perception.snapshot(target, maxElements: 300)

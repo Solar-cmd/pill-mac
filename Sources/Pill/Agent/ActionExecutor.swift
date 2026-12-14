@@ -160,7 +160,7 @@ extension ToolRouter {
                 let before = try? Perception.snapshot(t, maxElements: 300)
                 if isCancelled { return .error(ToolError("the task was stopped")) }
                 let err = AXUIElementPerformAction(el.ref, kAXPressAction as CFString)
-                afterPress = Self.settled(t)
+                afterPress = Self.settled(t, watching: el.ref)
                 let changed = Self.changes(before, afterPress)
                 // Apps often report a failure for a press that worked (Pill's own windows always
                 // do), so what the window did decides, not the error code.
