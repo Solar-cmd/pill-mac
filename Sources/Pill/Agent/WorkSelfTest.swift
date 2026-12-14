@@ -67,6 +67,18 @@ extension AppDelegate {
         let secret = await client.tool("type", ["text": "hunter2", "element_id": el["SecureTextField"] ?? secure])
         print("SELFTEST work secure-type error=[\(secret.text)] field-empty=\(window.passwordField.stringValue.isEmpty) asked=\(asked)")
 
+        // 3c. Typing like a person: a long sentence at slow speed (typos are near-certain) still
+        //     ends up exactly right, fixed through Accessibility.
+        let sentence = "Remember to bring the beautiful wonderful notebooks, the comfortable chairs, and several delicious sandwiches tomorrow afternoon before everybody arrives at the conference"
+        await MainActor.run { window.nameField.stringValue = ""; agent.cursor.speed = .slow }
+        router.resetWatchdog()
+        let human = await client.tool("type", ["text": sentence, "element_id": el["Name"] ?? name])
+        await MainActor.run { agent.cursor.speed = .normal }
+        let humanValue = await MainActor.run { window.nameField.stringValue }
+        print("SELFTEST work human-type exact=\(humanValue == sentence) error=\(human.isError) method=\(human.json?["method"] ?? "-")")
+        await MainActor.run { window.nameField.stringValue = "Ada Lovelace" }
+        router.resetWatchdog()
+
         // 4. Keys: unknown combos are refused, never guessed.
         let badKey = await client.tool("key", ["combo": "cmd+banana"])
         let twoKeys = await client.tool("key", ["combo": "a+b"])

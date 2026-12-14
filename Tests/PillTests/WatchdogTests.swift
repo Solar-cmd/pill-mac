@@ -142,3 +142,59 @@ private func change(_ w: inout Watchdog, _ k: String = "x") {
     #expect(ToolRouter.keyLabel("down") == "↓")
     #expect(ToolRouter.keyLabel("f5") == "F5")
 }
+
+// MARK: - Typing like a person
+
+private struct SeededRandom {
+    var state: UInt64
+    mutating func next() -> Double {
+        state = state &* 6364136223846793005 &+ 1442695040888963407
+        return Double(state >> 11) / Double(1 << 53)
+    }
+}
+
+private func backspaces(_ steps: [TypingStep]) -> Int {
+    var n = 0
+    for case .backspace in steps { n += 1 }
+    return n
+}
+
+@Test func typingPlanAlwaysEndsWithExactlyTheText() {
+    let texts = ["Ada Lovelace", "Milk\nEggs\nBread", "The quick brown fox jumps over the lazy dog. Then it rests!",
+                 "email me at someone@example.com or visit https://example.com/path 12345", "   spaced   out  "]
+    for seed in 1...200 {
+        var rng = SeededRandom(state: UInt64(seed))
+        for t in texts {
+            let steps = TypingPlan.steps(for: t, speed: .slow, allowTypos: true, random: { rng.next() })
+            let typed = TypingPlan.result(of: steps)
+            #expect(typed == t, "seed \(seed): \(t)")
+        }
+    }
+}
+
+@Test func typingPlanTypesWordByWordWithTyposOnlyInPlainWords() {
+    var rng = SeededRandom(state: 7)
+    let text = String(repeating: "beautiful wonderful 2024 https://x.io/abc user@mail.com ", count: 40)
+    let steps = TypingPlan.steps(for: text, speed: .normal, allowTypos: true, random: { rng.next() })
+    var inserts: [String] = []
+    for case .insert(let s) in steps { inserts.append(s) }
+    #expect(inserts.count > 200)                                   // word by word, not one paste
+    #expect(backspaces(steps) > 0)                                 // some typos, fixed
+    #expect(steps.count > inserts.count)                           // with pauses between
+    // Typos only inside plain words: every corrected insert starts a plain word.
+    for (i, s) in steps.enumerated() {
+        if case .backspace = s, case .insert(let wrong) = steps[i - 2] {
+            let plain = wrong.allSatisfy { $0.isLetter }
+            #expect(plain, "typo in \(wrong)")
+        }
+    }
+    var pauses = 0.0
+    for case .pause(let p) in steps { pauses += p }
+    #expect(pauses < 45)                                           // long text speeds up
+    let instant = TypingPlan.steps(for: text, speed: .instant, allowTypos: true, random: { 0.5 })
+    #expect(instant == [.insert(text)])
+    let fast = TypingPlan.steps(for: text, speed: .fast, allowTypos: true, random: { 0 })
+    let noTypos = TypingPlan.steps(for: text, speed: .normal, allowTypos: false, random: { 0 })
+    #expect(backspaces(fast) == 0)
+    #expect(backspaces(noTypos) == 0)
+}

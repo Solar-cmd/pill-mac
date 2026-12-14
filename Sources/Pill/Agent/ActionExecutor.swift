@@ -314,48 +314,97 @@ extension ToolRouter {
         }
 
         let before = Self.onMain(own) { Perception.attr(field, kAXValueAttribute) as? String }
-        let inserted = !isCancelled && Self.onMain(own) {
-            var settable: DarwinBoolean = false
-            AXUIElementIsAttributeSettable(field, kAXSelectedTextAttribute as CFString, &settable)
-            return settable.boolValue
-                && AXUIElementSetAttributeValue(field, kAXSelectedTextAttribute as CFString, text as CFString) == .success
+        let (canInsert, canSelect) = Self.onMain(own) { () -> (Bool, Bool) in
+            var a: DarwinBoolean = false, b: DarwinBoolean = false
+            AXUIElementIsAttributeSettable(field, kAXSelectedTextAttribute as CFString, &a)
+            AXUIElementIsAttributeSettable(field, kAXSelectedTextRangeAttribute as CFString, &b)
+            return (a.boolValue, b.boolValue)
         }
-        if inserted {
+        // A word at a time with pauses, and now and then a typo fixed with backspace. Typos only
+        // where they can be fixed: by selecting back through Accessibility, or with real keys.
+        let speed: CursorSpeed = cursor.map { c in DispatchQueue.main.sync { MainActor.assumeIsolated { c.speed } } } ?? .normal
+        let plan = TypingPlan.steps(for: text, speed: speed, allowTypos: canSelect || !canInsert,
+                                    random: { Double.random(in: 0..<1) })
+        let typos = plan.filter { if case .backspace = $0 { true } else { false } }.count
+        if typos > 0 { note.extra["typos_fixed"] = typos }
+        let stopped = ToolResult.error(ToolError("the task was stopped partway through typing"))
+
+        // Accessibility first: the first word tells whether the field takes inserted text.
+        var useAX = false
+        var done = 0
+        if canInsert, !isCancelled, case .insert(let first)? = plan.first {
+            let ok = Self.onMain(own) { AXUIElementSetAttributeValue(field, kAXSelectedTextAttribute as CFString, first as CFString) == .success }
+            if ok {
+                Thread.sleep(forTimeInterval: 0.05)
+                let after = Self.onMain(own) { Perception.attr(field, kAXValueAttribute) as? String }
+                useAX = before == nil || after != before
+            }
+            if useAX { done = 1 }
+        }
+        if useAX {
+            for step in plan.dropFirst(done) {
+                if isCancelled { return stopped }
+                switch step {
+                case .pause(let s): Thread.sleep(forTimeInterval: s)
+                case .insert(let chunk):
+                    _ = Self.onMain(own) { AXUIElementSetAttributeValue(field, kAXSelectedTextAttribute as CFString, chunk as CFString) }
+                case .backspace(let n):
+                    if !Self.onMain(own, { Self.deleteBack(n, in: field) }) {
+                        for _ in 0..<n { postKey(CGKeyCode(kVK_Delete), flags: [], pid: t.pid) }
+                    }
+                }
+            }
             Thread.sleep(forTimeInterval: 0.05)
             let after = Self.onMain(own) { Perception.attr(field, kAXValueAttribute) as? String }
-            if before == nil || after != before {
-                note.extra["method"] = "AXSelectedText"
-                return .json(Self.typedResult(text, method: "AXSelectedText", before: before, after: after))
-            }
+            note.extra["method"] = "AXSelectedText"
+            return .json(Self.typedResult(text, method: "AXSelectedText", before: before, after: after))
         }
+
         // Key events straight to the app's process: no focus change, no pointer.
         let src = CGEventSource(stateID: .privateState)
-        var chunk: [UInt16] = []
-        func flush() {
-            guard !chunk.isEmpty else { return }
-            for down in [true, false] {
-                guard let e = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: down) else { continue }
-                e.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: &chunk)
-                PillEvent.tagged(e).postToPid(t.pid)
+        func send(_ s: String) {
+            var chunk: [UInt16] = []
+            func flush() {
+                guard !chunk.isEmpty else { return }
+                for down in [true, false] {
+                    guard let e = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: down) else { continue }
+                    e.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: &chunk)
+                    PillEvent.tagged(e).postToPid(t.pid)
+                }
+                chunk = []
+                Thread.sleep(forTimeInterval: 0.008)
             }
-            chunk = []
-            Thread.sleep(forTimeInterval: 0.008)
-        }
-        for ch in text {
-            if isCancelled { return .error(ToolError("the task was stopped partway through typing")) }
-            if ch == "\n" {
-                flush()
-                postKey(CGKeyCode(kVK_Return), flags: [], pid: t.pid)
-                continue
+            for ch in s {
+                if ch == "\n" { flush(); postKey(CGKeyCode(kVK_Return), flags: [], pid: t.pid); continue }
+                chunk += Array(String(ch).utf16)
+                if chunk.count >= 16 { flush() }
             }
-            chunk += Array(String(ch).utf16)
-            if chunk.count >= 16 { flush() }
+            flush()
         }
-        flush()
+        for step in plan {
+            if isCancelled { return stopped }
+            switch step {
+            case .pause(let s): Thread.sleep(forTimeInterval: s)
+            case .insert(let chunk): send(chunk)
+            case .backspace(let n): for _ in 0..<n { postKey(CGKeyCode(kVK_Delete), flags: [], pid: t.pid) }
+            }
+        }
         Thread.sleep(forTimeInterval: 0.1)
         note.extra["method"] = "keys"
         let after = Self.onMain(own) { Perception.attr(field, kAXValueAttribute) as? String }
         return .json(Self.typedResult(text, method: "keys", before: before, after: after))
+    }
+
+    /// Deletes the `n` characters before the caret through Accessibility: select them, replace
+    /// with nothing. False if the field doesn't allow it (then real Delete keys are used).
+    static func deleteBack(_ n: Int, in field: AXUIElement) -> Bool {
+        guard let v = Perception.attr(field, kAXSelectedTextRangeAttribute), CFGetTypeID(v) == AXValueGetTypeID() else { return false }
+        var range = CFRange()
+        guard AXValueGetValue(v as! AXValue, .cfRange, &range), range.location >= n else { return false }
+        var back = CFRange(location: range.location - n, length: n)
+        guard let nv = AXValueCreate(.cfRange, &back),
+              AXUIElementSetAttributeValue(field, kAXSelectedTextRangeAttribute as CFString, nv) == .success else { return false }
+        return AXUIElementSetAttributeValue(field, kAXSelectedTextAttribute as CFString, "" as CFString) == .success
     }
 
     /// Accessibility calls into Pill's own process (`own`) run on the main thread: they're served
