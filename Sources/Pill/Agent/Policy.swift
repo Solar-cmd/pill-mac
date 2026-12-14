@@ -7,7 +7,15 @@ enum Policy {
 
     enum Kind: String {
         case click, type, key, scroll
-        case pointerClick = "pointer_click"   // a click that has to move the user's pointer
+        /// A right-click through Accessibility (AXShowMenu): the same tier as `click`.
+        case rightClick = "right_click"
+        /// A click that has to move the user's pointer: by x,y, a double click, a right-click
+        /// Accessibility can't do, a click with modifier keys held, or a press-and-hold.
+        case pointerClick = "pointer_click"
+        /// Press, move and release with the user's pointer (`drop` is where it lets go).
+        case drag
+        /// The user's pointer resting over a spot so hover menus and tooltips open.
+        case hover
         case appActivate = "app_activate", appLaunch = "app_launch", appQuit = "app_quit", appHide = "app_hide"
     }
 
@@ -30,6 +38,15 @@ enum Policy {
         var isSecure = false
     }
 
+    /// Where a drag lets go: the app, window and element under that spot (which may be another
+    /// app's, e.g. the Dock).
+    struct Drop: Equatable {
+        var bundleID = ""
+        var appName = ""
+        var windowTitle = ""
+        var element: Element?
+    }
+
     struct Request {
         var kind: Kind
         var bundleID: String
@@ -38,6 +55,8 @@ enum Policy {
         var element: Element?
         var text: String?
         var combo: String?
+        /// A drag's destination.
+        var drop: Drop?
 
         /// What an always-allow rule for this request remembers: app, kind, and target.
         var ruleKey: String { "\(bundleID)|\(kind.rawValue)|\(combo.map(Policy.normalize) ?? element?.label.lowercased() ?? "*")" }
@@ -98,6 +117,9 @@ enum Policy {
         "cmd+option+shift+q": ("logs you out immediately", .high),
         "cmd+ctrl+q": ("locks the screen", .high),
     ]
+    /// Labels of places that delete what's dropped on them (a mailbox or folder by that name).
+    static let trashLabels = #"^\s*(trash|bin|deleted items|recently deleted)\s*$"#
+
     /// Never, in any mode (Force Quit).
     static let forbiddenCombos: Set<String> = ["cmd+option+escape"]
     /// Log out / lock: high-risk asks normally, refused outright in auto mode.
@@ -134,12 +156,33 @@ enum Policy {
             if el?.isSecure == true { return .deny("that's a password field; Pill never acts on it") }
         }
 
+        // Where a drag lets go gets the same checks as where it starts.
+        if let drop = r.drop {
+            if let name = deniedApps[drop.bundleID] { return .deny("Pill never acts in \(name)") }
+            if settingsBundles.contains(drop.bundleID), matches(drop.windowTitle, sensitiveSettings) {
+                return .deny("Pill never changes security or privacy settings")
+            }
+            let dropLabel = drop.element?.label ?? ""
+            if matches(dropLabel, forbiddenLabels) { return .deny("Pill never does that (“\(dropLabel)”)") }
+            if drop.element?.isSecure == true { return .deny("that's a password field; Pill never drops anything there") }
+        }
+
         // Always ask, every time.
+        if r.kind == .drag, let drop = r.drop, isTrash(drop) {
+            let what = label.isEmpty ? "this" : "“\(label)”"
+            return .ask(reason: "moves \(what) to the Trash, which may be hard to undo", risk: .high, alwaysable: false)
+        }
+        if r.kind == .drag {
+            return .ask(reason: "this will bring \(r.appName) forward and drag with your pointer, then put it back", risk: .high, alwaysable: false)
+        }
+        if r.kind == .hover {
+            return .ask(reason: "this will bring \(r.appName) forward and rest your pointer there for a moment, then put it back", risk: .high, alwaysable: false)
+        }
         if r.kind == .pointerClick {
             return .ask(reason: "this will bring \(r.appName) forward and move your pointer, then put it back", risk: .high, alwaysable: false)
         }
         if r.kind == .appQuit { return .ask(reason: "quits \(r.appName)", risk: .high, alwaysable: false) }
-        if r.kind == .click, isDestructive(el) {
+        if r.kind == .click || r.kind == .rightClick, isDestructive(el) {
             return .ask(reason: "“\(label)” may be hard to undo", risk: .high, alwaysable: false)
         }
         if r.kind == .key, let combo = r.combo.map(normalize), forbiddenCombos.contains(combo) {
@@ -169,6 +212,13 @@ enum Policy {
             return .ask(reason: "first action in \(r.appName) this task", risk: .medium, alwaysable: true)
         }
         return .allow
+    }
+
+    /// The Trash: the Dock's Trash, a Finder window showing it, or anything labelled like it.
+    static func isTrash(_ d: Drop) -> Bool {
+        if d.bundleID == "com.apple.dock", d.element?.subrole == "AXTrashDockItem" { return true }
+        if d.bundleID == "com.apple.finder", matches(d.windowTitle, trashLabels) { return true }
+        return matches(d.element?.label ?? "", trashLabels)
     }
 
     /// Destructive by label. Opening a menu ("Format", "Edit") is harmless; its items aren't.
