@@ -13,8 +13,8 @@ enum Metrics {
     static func answerWidth(_ s: String) -> CGFloat {
         AnswerParts.split(s).map { part -> CGFloat in
             switch part {
-            case .text(let t): width(t, font: answerFont) + 4
-            case .code(let c): width(c, font: codeFont) + codeHPad * 2 + 4
+            case .text(let t): width(t, font: answerFont, cached: false) + 4
+            case .code(let c): width(c, font: codeFont, cached: false) + codeHPad * 2 + 4
             }
         }.max() ?? 0
     }
@@ -75,12 +75,14 @@ enum Metrics {
     }
 
     /// Widest line when laid out without wrapping.
-    static func width(_ s: String, font: NSFont) -> CGFloat {
+    /// `cached: false` for one-off text (an answer is measured once, when it changes).
+    static func width(_ s: String, font: NSFont, cached useCache: Bool = true) -> CGFloat {
         guard !s.isEmpty else { return 0 }
         // Any line over ~70 characters is wider than the pill can get: skip measuring long text.
         if s.utf8.count > 70, s.split(separator: "\n", omittingEmptySubsequences: true).contains(where: { $0.count > 70 }) {
             return maxInner * 4
         }
+        if !useCache { return measureWidth(s, font: font) }
         return cached(&widthCache, "\(font.pointSize)|\(s)") { measureWidth(s, font: font) }
     }
 

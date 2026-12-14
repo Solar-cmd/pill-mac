@@ -18,7 +18,7 @@ struct PillView: View {
 
     private var innerWidth: CGFloat {
         let iw = chipW + Metrics.width(state.input, font: Metrics.inputFont) + 12   // room for the caret
-        let aw = answerText.isEmpty ? 0 : Metrics.answerWidth(answerText)
+        let aw = state.answerWidth
         let hw = hintLines.map { Metrics.width($0, font: Metrics.hintFont) + 8 }.max() ?? 0
         let pw = state.prompt.map(AgentPromptRow.idealWidth) ?? 0
         return min(max(iw, aw, hw, pw, Metrics.minInner), Metrics.maxInner)

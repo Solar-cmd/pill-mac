@@ -3,28 +3,27 @@ import Combine
 import Network
 
 final class AppState: ObservableObject {
-    @Published var input = ""
-    @Published var answer = ""
-    @Published var error: String?
-    @Published var isLoading = false
+    @Published var input = "" { didSet { refreshHints() } }
+    @Published var answer = "" { didSet { if answer != oldValue { answerChanged() } } }
+    @Published var error: String? { didSet { if error != oldValue { answerChanged() } } }
+    @Published var isLoading = false { didSet { refreshHints() } }
     @Published var isShown = false           // drives the open/close animation
     @Published var hintIndex = 0             // highlighted slash command
     @Published var hintStart = 0             // first row shown when the list scrolls
-    @Published var chip: String?             // command turned into a tag in front of the message
+    @Published var chip: String? { didSet { refreshHints() } }   // command turned into a tag in front of the message
     static let visibleHints = 6
-    var hintsCache: [SlashCommand] = []
 
     // Enter on /haiku /sonnet /opus /local /claude /auto changes these for the conversation
     // (until the pill closes); Tab makes a tag that applies to one message only.
-    var sessionModel: String?
-    var sessionBackend: String?
+    var sessionModel: String? { didSet { refreshHints() } }
+    var sessionBackend: String? { didSet { refreshHints() } }
     var model: String { sessionModel ?? Settings.model }
     var backend: String { sessionBackend ?? Settings.backend }
     static let modelNames = ["haiku", "sonnet", "opus"]
     static let backendNames = ["local", "claude", "auto"]
     var savingDefault = false
     /// Text highlighted in the app you were in when the pill opened, for /clip.
-    @Published var selectionAtOpen: String?
+    @Published var selectionAtOpen: String? { didSet { refreshHints() } }
 
     @Published var flipX = false             // pill sits left of the cursor (near right edge)
     @Published var flipY = false             // pill sits above the cursor (near bottom edge)
@@ -36,7 +35,7 @@ final class AppState: ObservableObject {
     var history: [Turn] = []
     var pendingQuestion: String?
     /// The text that produced the answer on screen (shown dimmed and pre-selected).
-    @Published var lastSubmitted: String?
+    @Published var lastSubmitted: String? { didSet { refreshHints() } }
     /// The answer area is showing a command's result, not a reply from a model.
     @Published var isCommandOutput = false
     /// `/long` with no question: the next message gets a detailed answer.
@@ -96,18 +95,28 @@ final class AppState: ObservableObject {
         chip == nil && !isLoading && input.hasPrefix("/") && !input.contains("\n") && !showingAnsweredMessage
     }
 
-    /// Matching commands while the user is typing a slash command. Remembered between calls:
-    /// the view asks for it several times per update.
-    var commandHints: [SlashCommand] {
-        guard hintsOpen else { return [] }
-        let key = "\(input)|\(selectionAtOpen != nil)|\(model)|\(backend)|\(Settings.hideFromCapture)|\(Settings.aboveEverything)|\(Settings.cursorInCapture)|\(Settings.handsFree)|\(LoginItem.isOn)"
-        if key == hintsKey { return hintsCache }
+    /// Matching commands while the user is typing a slash command. Stored: recomputed by
+    /// `refreshHints()` when the input, chip, loading state, answer, selection, model/backend or
+    /// settings change, so the view and the per-frame tick just read it.
+    private(set) var commandHints: [SlashCommand] = []
+
+    func refreshHints() {
+        guard hintsOpen else {
+            if !commandHints.isEmpty { commandHints = [] }
+            return
+        }
         let typed = input.dropFirst().split(separator: " ", maxSplits: 1).first.map { $0.lowercased() } ?? ""
-        hintsCache = commands.filter { typed.isEmpty || $0.name.hasPrefix(typed) }
-        hintsKey = key
-        return hintsCache
+        commandHints = commands.filter { typed.isEmpty || $0.name.hasPrefix(typed) }
     }
-    var hintsKey = ""
+
+    /// Natural width of the answer on screen (trimmed, like the view), measured when it changes.
+    private(set) var answerWidth: CGFloat = 0
+
+    private func answerChanged() {
+        let text = (error ?? answer).trimmingCharacters(in: .whitespacesAndNewlines)
+        answerWidth = text.isEmpty ? 0 : Metrics.answerWidth(text)
+        refreshHints()
+    }
 
     var selectedHint: SlashCommand? {
         let hints = commandHints
@@ -261,6 +270,7 @@ final class AppState: ObservableObject {
 
     /// Called when the pill opens and after each answer: start what the next message will need.
     func prepare() {
+        local.cancelIdleShutdown()
         let willUseLocal = backend == "local" || (backend == "auto" && !isOnline)
         if willUseLocal {
             if LocalRunner.isInstalled { local.warmUp() }
@@ -272,6 +282,7 @@ final class AppState: ObservableObject {
     /// Called when the pill closes: don't leave a waiting process around.
     func idle() {
         claude.discardWarm()
+        local.scheduleIdleShutdown()   // free the model's memory if the pill stays hidden
     }
 
     func clearCommandOutput() {
