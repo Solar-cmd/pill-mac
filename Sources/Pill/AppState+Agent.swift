@@ -16,7 +16,7 @@ extension AppState {
         guard isOnline else { error = "/work needs Claude, and you're offline."; return }
         guard onAgentTask?(mode, goal) == true else { error = "Claude is already working on something."; return }
         isLoading = true
-        footnote = "Working · Esc stops"
+        footnote = Settings.handsFree ? "Auto · Esc stops" : "Working · Esc stops"
     }
 
     /// The task's current step, shown as the answer line while it runs.

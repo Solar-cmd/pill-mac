@@ -9,6 +9,7 @@ extension AppState {
         return [
             .init(name: "screen", args: "question", help: "ask about your screen"),
             .init(name: "work", args: "task or question", help: "Claude shows you, or does it on screen"),
+            .init(name: "hands-free", args: "", help: "auto mode: /work without asking" + mark(Settings.handsFree)),
             .init(name: "stop", args: "", help: "stop what Claude is doing"),
             .init(name: "resume", args: "", help: "continue the last unfinished task"),
             .init(name: "long", args: "question", help: "a detailed answer"),
@@ -186,6 +187,10 @@ extension AppState {
             Settings.aboveEverything = v
             onSettingsChanged?()
             answer = v ? "Staying above everything (screen-saver level)." : "Floating above normal windows only."
+        case "hands-free":
+            let v = onOff(Settings.handsFree) ?? !Settings.handsFree
+            Settings.handsFree = v
+            answer = v ? "Auto mode is on. /work won't ask before actions (it still never touches passwords, Terminal or security settings). Esc stops a task." : "Auto mode is off. /work asks before actions again."
         case "login":
             answer = LoginItem.set(onOff(LoginItem.isOn) ?? !LoginItem.isOn)
         case "status":
@@ -202,6 +207,7 @@ extension AppState {
                 "Hidden from screen sharing: \(Settings.hideFromCapture ? "on" : "off")",
                 "Above everything: \(Settings.aboveEverything ? "on" : "off")",
                 "Claude's cursor in screen sharing: \(Settings.cursorInCapture ? "on" : "off")",
+                "Auto mode (/hands-free): \(Settings.handsFree ? "on" : "off")",
                 "Agent: \(agentRunning() ? "working" : "idle") · always-allowed actions: \(AllowRules.all.count)",
                 "Accessibility: \(AXIsProcessTrusted() ? "allowed" : "missing") · Screen Recording: \(CGPreflightScreenCaptureAccess() ? "allowed" : "missing")",
                 "Start at login: \(LoginItem.isOn ? "on" : "off")",
