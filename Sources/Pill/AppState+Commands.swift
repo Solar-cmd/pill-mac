@@ -16,6 +16,7 @@ extension AppState {
                   help: "ask about highlighted text" + (selectionAtOpen != nil ? " · found" : "")),
             .init(name: "clip", args: "question", help: "ask about what you copied"),
             .init(name: "last", args: "", help: "bring back your last chat"),
+            .init(name: "demo", args: "", help: "10 practice tasks to test /work on"),
             .init(name: "haiku", args: "", help: "fastest Claude" + current("haiku")),
             .init(name: "sonnet", args: "", help: "balanced Claude" + current("sonnet")),
             .init(name: "opus", args: "", help: "smartest Claude" + current("opus")),
@@ -126,6 +127,9 @@ extension AppState {
                 answer = ""
                 startAgent(w.mode, goal: w.goal)
             }
+        case "demo":
+            onOpenDemo?()
+            answer = "Opened the demo: 10 fake tasks, easy to hard. Press Run with Claude on one, or Run all for a score."
         case "hide":
             let v = onOff(Settings.hideFromCapture) ?? !Settings.hideFromCapture
             Settings.hideFromCapture = v

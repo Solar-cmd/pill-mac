@@ -59,7 +59,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         MainActor.assumeIsolated {
             agent = AgentController()
             agent.onStep = { [weak self] text in self?.state.agentStep(text) }
-            agent.onDone = { [weak self] text, success in self?.state.agentDone(text, success: success) }
+            agent.onDone = { [weak self] text, success in
+                self?.state.agentDone(text, success: success)
+                MainActor.assumeIsolated { DemoWindow.current?.workFinished(stopped: false) }
+            }
             // An approval or question takes the keyboard back (without focus), so ↩ and ⎋ answer
             // it even after Claude brought another app forward or you clicked elsewhere.
             agent.onApproval = { [weak self] approval, _ in self?.reclaimKeys(); self?.state.showApproval(approval) }
@@ -72,7 +75,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         state.onAgentTask = { [weak self] mode, goal, followUp in
             MainActor.assumeIsolated { self?.agent.start(mode, goal: goal, followUp: followUp) ?? false }
         }
-        state.onStopAgent = { [weak self] in MainActor.assumeIsolated { self?.agent.stop() } }
+        state.onStopAgent = { [weak self] in
+            MainActor.assumeIsolated {
+                DemoWindow.current?.workFinished(stopped: true)
+                self?.agent.stop()
+            }
+        }
+        // /demo: its tasks run as /work pinned to the demo window, with the pill showing progress.
+        state.onOpenDemo = { [weak self] in
+            MainActor.assumeIsolated {
+                DemoWindow.open { goal in
+                    guard let self else { return false }
+                    self.present(focus: false)
+                    let normal = self.agent.target
+                    self.agent.target = { AgentTarget(pid: getpid(), windowTitle: DemoWindow.title) }
+                    self.state.startAgent(.work, goal: goal)
+                    self.agent.target = normal
+                    return self.state.isLoading
+                }
+            }
+        }
         state.agentRunning = { [weak self] in MainActor.assumeIsolated { self?.agent.isRunning ?? false } }
         state.onResumeAgent = { [weak self] in
             MainActor.assumeIsolated {
@@ -102,6 +124,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         doubleShift.onTrigger = { [weak self] in self?.toggle() }
         doubleShift.start()
 
+        if let i = CommandLine.arguments.firstIndex(of: "--demoprobe"), i + 1 < CommandLine.arguments.count {
+            MainActor.assumeIsolated { DemoWindow.probe(out: CommandLine.arguments[i + 1]) }
+            return
+        }
         if let i = CommandLine.arguments.firstIndex(of: "--craprobe"), i + 1 < CommandLine.arguments.count {
             runCraProbe(out: CommandLine.arguments[i + 1])
             return

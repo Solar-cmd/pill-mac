@@ -1,0 +1,190 @@
+import AppKit
+
+/// `/demo`: a plain benchmark window of ten fake everyday tasks, easy to hard. Each screen grades
+/// itself; "Run with Claude" gives the task to /work in this window, and "Run all" does every task
+/// in turn and keeps the score. Nothing here is real: no mail is sent, nothing is bought.
+@MainActor
+final class DemoWindow: NSWindow {
+    static let title = "Pill Demo"
+    /// The open demo window, if /demo was used.
+    private(set) static var current: DemoWindow?
+    static func open(onRun: @escaping (String) -> Bool) {
+        let w = current ?? DemoWindow()
+        current = w
+        w.onRun = onRun
+        NSApp.activate(ignoringOtherApps: true)
+        w.makeKeyAndOrderFront(nil)
+    }
+
+    /// Starts /work on a goal in this window; true if it started.
+    var onRun: ((String) -> Bool)?
+
+    private(set) var index = 0
+    private var screens: [DemoScreen] = DemoScreens.all()
+    private(set) var results: [Int: (pass: Bool, seconds: Int)] = [:]
+    private var runningIndex: Int?
+    private var runStarted = Date()
+    private var runningAll = false
+
+    private let picker = NSPopUpButton()
+    private let taskLabel = NSTextField(wrappingLabelWithString: "")
+    private let resultLabel = NSTextField(labelWithString: "")
+    private let scoreLabel = NSTextField(labelWithString: "")
+    private let body = NSView()
+    /// The toolbar's controls, disabled while Claude works so it can't change task or reset.
+    private var topControls: [NSControl] = []
+
+    init() {
+        super.init(contentRect: NSRect(x: 0, y: 0, width: 760, height: 560),
+                   styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
+        title = Self.title
+        isReleasedWhenClosed = false
+        minSize = NSSize(width: 640, height: 480)
+
+        picker.target = self
+        picker.action = #selector(picked)
+        let prev = NSButton(title: "Previous", target: self, action: #selector(previous))
+        let next = NSButton(title: "Next", target: self, action: #selector(nextTask))
+        let run = NSButton(title: "Run with Claude", target: self, action: #selector(runOne))
+        let runAll = NSButton(title: "Run all", target: self, action: #selector(runEvery))
+        let check = NSButton(title: "Check", target: self, action: #selector(checkNow))
+        let reset = NSButton(title: "Reset", target: self, action: #selector(resetTask))
+        topControls = [picker, prev, next, run, runAll, check, reset]
+        let top = NSStackView(views: [picker, prev, next, run, runAll, check, reset, scoreLabel])
+        taskLabel.isSelectable = true
+        taskLabel.preferredMaxLayoutWidth = 720
+        body.translatesAutoresizingMaskIntoConstraints = false
+        let stack = NSStackView(views: [top, taskLabel, resultLabel, NSBox.separator(), body])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.edgeInsets = NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
+        contentView = stack
+        body.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -24).isActive = true
+        show(0)
+        center()
+    }
+
+    // MARK: Screens
+
+    func show(_ i: Int) {
+        index = max(0, min(screens.count - 1, i))
+        picker.removeAllItems()
+        for (n, s) in screens.enumerated() {
+            let mark = results[n].map { $0.pass ? " ✓" : " ✗" } ?? ""
+            picker.addItem(withTitle: "\(n + 1). \(s.name) (\(s.level))\(mark)")
+        }
+        picker.selectItem(at: index)
+        let s = screens[index]
+        taskLabel.stringValue = "Task: " + s.task
+        resultLabel.stringValue = results[index].map { $0.pass ? "Passed" : "Not passed" } ?? ""
+        body.subviews.forEach { $0.removeFromSuperview() }
+        let v = s.view
+        v.translatesAutoresizingMaskIntoConstraints = false
+        body.addSubview(v)
+        NSLayoutConstraint.activate([
+            v.leadingAnchor.constraint(equalTo: body.leadingAnchor), v.topAnchor.constraint(equalTo: body.topAnchor),
+            v.trailingAnchor.constraint(lessThanOrEqualTo: body.trailingAnchor), v.bottomAnchor.constraint(lessThanOrEqualTo: body.bottomAnchor),
+        ])
+        let passed = results.values.filter(\.pass).count
+        scoreLabel.stringValue = "Score: \(passed)/\(screens.count)"
+    }
+
+    @objc private func picked() { show(picker.indexOfSelectedItem) }
+    @objc private func previous() { show(index - 1) }
+    @objc private func nextTask() { show(index + 1) }
+
+    @objc private func resetTask() {
+        screens[index] = DemoScreens.make(index)
+        results[index] = nil
+        show(index)
+    }
+
+    @objc private func checkNow() {
+        let (pass, why) = screens[index].check()
+        resultLabel.stringValue = pass ? "Passed" : "Not passed: \(why)"
+    }
+
+    // MARK: Running with Claude
+
+    @objc private func runOne() { runningAll = false; start(index) }
+
+    @objc private func runEvery() {
+        results = [:]
+        screens = DemoScreens.all()
+        runningAll = true
+        start(0)
+    }
+
+    private func start(_ i: Int) {
+        show(i)
+        runningIndex = i
+        runStarted = Date()
+        resultLabel.stringValue = "Claude is working on this… (Esc in the pill stops it)"
+        let goal = "In the \"\(Self.title)\" window: \(screens[i].task) Use only the controls below the task line."
+        topControls.forEach { $0.isEnabled = false }
+        if onRun?(goal) != true {
+            topControls.forEach { $0.isEnabled = true }
+            runningIndex = nil
+            runningAll = false
+            resultLabel.stringValue = "Couldn't start Claude (is a task already running, or local mode on?)"
+        }
+    }
+
+    /// A /work task ended (done, failed or stopped): grade the task it was on; with Run all, go on.
+    func workFinished(stopped: Bool) {
+        guard let i = runningIndex else { return }
+        runningIndex = nil
+        topControls.forEach { $0.isEnabled = true }
+        let (pass, why) = screens[i].check()
+        results[i] = (pass, Int(Date().timeIntervalSince(runStarted)))
+        show(i)
+        resultLabel.stringValue = (pass ? "Passed" : "Not passed: \(why)") + " · \(results[i]!.seconds) s"
+        guard runningAll, !stopped else { runningAll = false; return }
+        if i + 1 < screens.count {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.start(i + 1) }
+        } else {
+            runningAll = false
+            let passed = results.values.filter(\.pass).count
+            let total = results.values.map(\.seconds).reduce(0, +)
+            resultLabel.stringValue = "Run all finished: \(passed)/\(screens.count) passed in \(total / 60)m \(total % 60)s"
+        }
+    }
+
+    /// For tests: the screen at `i`.
+    func screen(_ i: Int) -> DemoScreen { screens[i] }
+}
+
+extension NSBox {
+    static func separator() -> NSBox {
+        let b = NSBox()
+        b.boxType = .separator
+        return b
+    }
+}
+
+extension DemoWindow {
+    /// `--demoprobe <file>`: opens each screen and writes what Accessibility shows of it (what /work sees).
+    static func probe(out: String) {
+        let w = DemoWindow()
+        w.makeKeyAndOrderFront(nil)
+        var lines: [String] = []
+        func step(_ i: Int) {
+            guard i < DemoScreens.count else {
+                try? lines.joined(separator: "\n").write(toFile: out, atomically: true, encoding: .utf8)
+                NSApp.terminate(nil)
+                return
+            }
+            w.show(i)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                let t = AgentTarget(pid: getpid(), windowTitle: DemoWindow.title)
+                if let snap = try? Perception.snapshot(t, maxElements: 300, query: nil) {
+                    let labels = snap.elements.map { e in "\(e.info.role) \(e.info.title ?? e.info.detail ?? e.info.value ?? "")" }
+                    lines.append("screen \(i + 1) \(w.screen(i).name): elements=\(snap.elements.count) truncated=\(snap.truncated)")
+                    lines += labels.map { "  " + $0.prefix(90) }
+                } else { lines.append("screen \(i + 1): snapshot failed") }
+                step(i + 1)
+            }
+        }
+        step(0)
+    }
+}
