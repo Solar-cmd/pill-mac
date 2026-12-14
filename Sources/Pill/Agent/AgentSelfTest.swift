@@ -45,8 +45,9 @@ extension AppDelegate {
                 exit(1)
             }
             if args.contains("--work-script") {
+                let doc = args.firstIndex(of: "--textedit-doc").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }
                 await self.runWorkScriptedTest(dir: args.first ?? NSTemporaryDirectory(), session: session, window: window,
-                                               pointer: !args.contains("--no-pointer"))
+                                               pointer: !args.contains("--no-pointer"), textEditDoc: doc)
                 session.stop()
                 exit(0)
             }

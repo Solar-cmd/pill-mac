@@ -3,10 +3,12 @@ import AppKit
 // `--agenttest <dir> --work-script`: the /work action scenarios, played over real HTTP to Pill's tool
 // server in Pill's private test window. The test answers approvals itself.
 // `--no-pointer` skips every step that moves the real pointer (pointer clicks, drag, hover, hold),
-// for runs while someone is using the Mac.
+// for runs while someone is using the Mac. `--textedit-doc <title>`: also try the menu tool in that
+// new, unsaved TextEdit document (the harness makes it before and closes it after, unsaved).
 extension AppDelegate {
     @MainActor
-    func runWorkScriptedTest(dir: String, session: AgentSession, window: AgentTestWindow, pointer: Bool = true) async {
+    func runWorkScriptedTest(dir: String, session: AgentSession, window: AgentTestWindow, pointer: Bool = true,
+                             textEditDoc: String? = nil) async {
         let router = session.router
         let server = session.server!
         let client = MCPTestClient(url: URL(string: server.url)!, token: server.token)
@@ -259,6 +261,21 @@ extension AppDelegate {
         // 6e. One window per task: pinned to window 1 while the user is in window 2 of the same app.
         await runWindowPinScenario(client: client, router: router, window: window, asked: { asked }, clearAsked: { asked = [] })
         _ = previous?.activate()
+        freshWatchdog()
+        asked = []
+
+        // 6f. A popup Claude's window opens (a command bar, a dialog) counts as part of it.
+        await runPopupScenario(client: client, router: router, window: window, asked: { asked }, clearAsked: { asked = [] })
+        _ = previous?.activate()
+        freshWatchdog()
+        asked = []
+
+        // 6g. The menu tool, in a new unsaved TextEdit document the harness made (`--textedit-doc`).
+        if let textEditDoc {
+            await runMenuScenario(docTitle: textEditDoc, client: client, router: router)
+        } else {
+            print("SELFTEST work menu skipped (no --textedit-doc)")
+        }
         freshWatchdog()
         asked = []
 
