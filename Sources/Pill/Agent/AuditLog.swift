@@ -22,12 +22,18 @@ final class AuditLog: @unchecked Sendable {
     let url: URL
     private let lock = NSLock()
     private let maxBytes = 2_000_000
+    private static let timeFormat = ISO8601DateFormatter()
+    /// Kept open between writes; reopened after a rollover, `clear()`, or the file being deleted.
+    private var handle: FileHandle?
 
     init(url: URL) { self.url = url }
 
+    deinit { try? handle?.close() }
+
     func write(_ e: Entry) {
+        lock.lock(); defer { lock.unlock() }
         var obj: [String: Any] = [
-            "time": ISO8601DateFormatter().string(from: Date()),
+            "time": Self.timeFormat.string(from: Date()),
             "task": e.task, "step": e.step, "tool": e.tool, "target": e.target,
             "risk": e.risk, "decision": e.decision, "approver": e.approver,
             "result": String(e.result.prefix(300)), "ms": e.ms,
@@ -35,21 +41,39 @@ final class AuditLog: @unchecked Sendable {
         obj.merge(e.extra) { a, _ in a }
         guard var line = try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys]) else { return }
         line.append(0x0A)
-        lock.lock(); defer { lock.unlock() }
-        let fm = FileManager.default
-        try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        if let size = (try? fm.attributesOfItem(atPath: url.path)[.size] as? Int), size > maxBytes {
+        guard var h = openHandle(), var size = try? h.seekToEnd() else { return }
+        if size > maxBytes {
+            closeHandle()
+            let fm = FileManager.default
             let old = url.deletingPathExtension().appendingPathExtension("1.jsonl")
             try? fm.removeItem(at: old)
             try? fm.moveItem(at: url, to: old)
+            guard let fresh = openHandle(), let end = try? fresh.seekToEnd() else { return }
+            h = fresh; size = end
         }
+        try? h.write(contentsOf: line)
+    }
+
+    /// The open log file, creating it (mode 0600, in its folder) when it isn't there. Call with the lock held.
+    private func openHandle() -> FileHandle? {
+        if let h = handle {
+            // Still the file at `url`? Deleting it (or `clear()` from another AuditLog) leaves no links.
+            var st = stat()
+            if fstat(h.fileDescriptor, &st) == 0, st.st_nlink > 0 { return h }
+            closeHandle()
+        }
+        let fm = FileManager.default
         if !fm.fileExists(atPath: url.path) {
+            try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             fm.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o600])
         }
-        guard let h = try? FileHandle(forWritingTo: url) else { return }
-        defer { try? h.close() }
-        _ = try? h.seekToEnd()
-        try? h.write(contentsOf: line)
+        handle = try? FileHandle(forWritingTo: url)
+        return handle
+    }
+
+    private func closeHandle() {
+        try? handle?.close()
+        handle = nil
     }
 
     /// The lines for one task, oldest first.
@@ -71,6 +95,7 @@ final class AuditLog: @unchecked Sendable {
 
     func clear() {
         lock.lock(); defer { lock.unlock() }
+        closeHandle()
         try? FileManager.default.removeItem(at: url)
         try? FileManager.default.removeItem(at: url.deletingPathExtension().appendingPathExtension("1.jsonl"))
     }
