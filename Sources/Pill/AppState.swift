@@ -56,6 +56,8 @@ final class AppState: ObservableObject {
     var lastTurnWasWork = false
     /// The running /work task's goal, until its outcome is added to the conversation.
     var workGoal: String?
+    /// A /work task refused in local mode, started if the user switches to Claude next.
+    var refusedLocalWork: (mode: AgentMode, goal: String)?
     /// Stops a running agent task (a new message, closing the pill).
     var onStopAgent: (() -> Void)?
     /// Whether an agent task is running (Esc stops it instead of closing the pill).
@@ -189,6 +191,7 @@ final class AppState: ObservableObject {
 
     func reset() {
         cancel()
+        refusedLocalWork = nil
         input = ""
         answer = ""
         error = nil
@@ -320,6 +323,7 @@ final class AppState: ObservableObject {
 
     func submit(forceLocal: Bool = false) {
         guard let message = outgoingMessage() else { return }
+        if !message.text.hasPrefix("/") { refusedLocalWork = nil }
         // Enter on the message that was just answered does nothing, unless it failed: then it retries.
         guard !message.text.isEmpty, !showingAnsweredMessage || error != nil else { return }
         startNewMessage()

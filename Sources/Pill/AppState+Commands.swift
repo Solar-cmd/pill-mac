@@ -61,6 +61,9 @@ extension AppState {
         let parts = text.dropFirst().split(separator: " ").map { $0.lowercased() }
         let name = parts.first ?? ""
         let arg = parts.count > 1 ? parts[1] : nil
+        // A /work refused in local mode starts only if /claude comes right after it.
+        let refused = refusedLocalWork
+        refusedLocalWork = nil
 
         func onOff(_ current: Bool) -> Bool? {
             switch arg {
@@ -119,6 +122,10 @@ extension AppState {
         case "claude":
             sessionBackend = "claude"
             answer = "Using Claude for this conversation, even offline."
+            if let w = refused {
+                answer = ""
+                startAgent(w.mode, goal: w.goal)
+            }
         case "hide":
             let v = onOff(Settings.hideFromCapture) ?? !Settings.hideFromCapture
             Settings.hideFromCapture = v

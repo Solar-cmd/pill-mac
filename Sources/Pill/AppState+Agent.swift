@@ -13,6 +13,16 @@ extension AppState {
             error = "Say what you need, e.g. /work where do I export this? or /work make the title bold"
             return
         }
+        // Local mode keeps things on this Mac: /work needs Claude, so it doesn't start.
+        // Enter on the offered /claude switches this conversation to Claude and starts the task.
+        if backend == "local" {
+            refusedLocalWork = (mode, goal)
+            error = "/work needs Claude, and you're in local mode, so nothing was sent. Press Enter to use Claude for this conversation and start the task."
+            chip = nil
+            input = "/claude"
+            return
+        }
+        refusedLocalWork = nil
         guard isOnline else { error = "/work needs Claude, and you're offline."; return }
         guard onAgentTask?(mode, goal, lastTurnWasWork) == true else { error = "Claude is already working on something."; return }
         isLoading = true

@@ -61,3 +61,20 @@ import Testing
     s.recordWork("again")                      // nothing running: nothing added
     #expect(s.history.count == 1)
 }
+
+@MainActor @Test func workIsRefusedInLocalModeAndClaudeStartsIt() {
+    let s = AppState()
+    s.sessionBackend = "local"
+    var started: [String] = []
+    s.onAgentTask = { _, goal, _ in started.append(goal); return true }
+    s.startAgent(.work, goal: "make the title bold")
+    #expect(started.isEmpty)                                   // nothing sent in local mode
+    #expect(s.error?.contains("local mode") == true)
+    #expect(s.input == "/claude")
+    s.runCommand("/claude")
+    #expect(s.backend == "claude")
+    #expect(started == ["make the title bold"])               // the refused task starts on Claude
+    s.isLoading = false
+    s.runCommand("/claude")
+    #expect(started.count == 1)                                // only once
+}
