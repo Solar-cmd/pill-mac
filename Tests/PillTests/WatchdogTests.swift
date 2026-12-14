@@ -172,18 +172,19 @@ private func backspaces(_ steps: [TypingStep]) -> Int {
     }
 }
 
-@Test func typingPlanTypesWordByWordWithTyposOnlyInPlainWords() {
+@Test func typingPlanTypesLetterByLetterWithTyposOnlyInPlainWords() {
     var rng = SeededRandom(state: 7)
     let text = String(repeating: "beautiful wonderful 2024 https://x.io/abc user@mail.com ", count: 40)
     let steps = TypingPlan.steps(for: text, speed: .normal, allowTypos: true, random: { rng.next() })
     var inserts: [String] = []
     for case .insert(let s) in steps { inserts.append(s) }
-    #expect(inserts.count > 200)                                   // word by word, not one paste
+    #expect(inserts.allSatisfy { $0.count == 1 })                  // letter by letter, not one paste
+    #expect(inserts.count >= text.count)
     #expect(backspaces(steps) > 0)                                 // some typos, fixed
     #expect(steps.count > inserts.count)                           // with pauses between
     // Typos only inside plain words: every corrected insert starts a plain word.
     for (i, s) in steps.enumerated() {
-        if case .backspace = s, case .insert(let wrong) = steps[i - 2] {
+        if case .backspace = s, i >= 2, case .insert(let wrong) = steps[i - 2] {
             let plain = wrong.allSatisfy { $0.isLetter }
             #expect(plain, "typo in \(wrong)")
         }

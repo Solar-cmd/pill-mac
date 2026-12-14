@@ -1,6 +1,6 @@
 import Foundation
 
-/// How Claude types: a word at a time with human-ish pauses, and now and then a typo that it
+/// How Claude types: a letter at a time with human-ish, uneven pauses, and now and then a typo that it
 /// notices and fixes with backspace. Pure (the randomness is injected), so it's unit-tested.
 enum TypingStep: Equatable {
     case insert(String)
@@ -66,41 +66,53 @@ enum TypingPlan {
         return c
     }
 
-    /// The steps that type `text`. `random` returns values in 0..<1. Long texts speed up so the
-    /// whole thing takes at most about 40 s (at normal speed); `instant` is one insert.
+    /// The steps that type `text`, a letter at a time: each key has its own small, uneven delay,
+    /// with a bit more between words and after a sentence or new line. `random` returns values in
+    /// 0..<1. Long texts speed up so the whole thing takes at most about 40 s (at normal speed);
+    /// `instant` is one insert.
     static func steps(for text: String, speed: CursorSpeed, allowTypos: Bool,
                       random: () -> Double) -> [TypingStep] {
         guard speed != .instant else { return [.insert(text)] }
         let words = chunks(text)
         let factor = speed.factor
-        // Seconds per character before speeding up: about 0.045 s (≈ 260 characters a minute).
-        let base = 0.045 * factor
+        // About 0.07 s a key (≈ 170 words a minute at most, with the word gaps it's ~100).
+        let perKey = 0.07 * factor
+        let perWord = 0.12 * factor
         let budget = 40 * factor
-        let scale = min(1, budget / max(0.001, Double(text.count) * base + Double(words.count) * 0.08 * factor))
+        let natural = Double(text.count) * perKey + Double(words.count) * perWord
+        let scale = min(1, budget / max(0.001, natural))
         var out: [TypingStep] = []
+        func key(_ c: Character) {
+            if !out.isEmpty { out.append(.pause(perKey * (0.45 + 1.1 * random()) * scale)) }
+            out.append(.insert(String(c)))
+        }
         for (i, w) in words.enumerated() {
             if i > 0 {
-                var gap = (0.05 + Double(w.count) * base) * (0.7 + 0.6 * random())
-                if let prev = words[i - 1].trimmingCharacters(in: .whitespaces).last, ".!?".contains(prev) { gap += 0.25 * factor }
-                if words[i - 1] == "\n" || w == "\n" { gap += 0.2 * factor }
+                var gap = perWord * (0.5 + random())
+                if let prev = words[i - 1].trimmingCharacters(in: .whitespaces).last, ".!?".contains(prev) { gap += 0.3 * factor }
+                if words[i - 1] == "\n" || w == "\n" { gap += 0.25 * factor }
                 out.append(.pause(gap * scale))
             }
+            let letters = Array(w)
+            var next = 0
             if allowTypos, canTypo(w), random() < typoChance(speed) {
-                let letters = Array(w)
                 // Slip somewhere in the middle, type up to two more letters, notice, fix it.
                 let at = 1 + Int(random() * Double(max(1, letters.count - 3)))
                 let extra = min(letters.count - at - 1, Int(random() * 3))
                 let wrong = neighbor(of: letters[at], pick: random())
                 if wrong != letters[at] {
-                    out.append(.insert(String(letters[..<at]) + String(wrong) + String(letters[(at + 1)..<(at + 1 + extra)])))
-                    out.append(.pause((0.25 + 0.3 * random()) * factor * scale))
-                    out.append(.backspace(1 + extra))
-                    out.append(.pause(0.12 * factor * scale))
-                    out.append(.insert(String(letters[at...])))
-                    continue
+                    for c in letters[..<at] { key(c) }
+                    key(wrong)
+                    for c in letters[(at + 1)..<(at + 1 + extra)] { key(c) }
+                    out.append(.pause((0.3 + 0.35 * random()) * factor * scale))
+                    for _ in 0..<(1 + extra) {
+                        out.append(.backspace(1))
+                        out.append(.pause(perKey * 0.8 * scale))
+                    }
+                    next = at
                 }
             }
-            out.append(.insert(w))
+            for c in letters[next...] { key(c) }
         }
         return out
     }
