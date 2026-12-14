@@ -21,49 +21,78 @@ final class ClaudeRunner {
     private var process: Process?
     private var generation = 0
 
-    private static let pathLock = NSLock()
+    /// Guards the path cache; also signalled when a login-shell lookup ends.
+    private static let pathLock = NSCondition()
     private static var cachedPath: String?
     private static var lastMiss: Date?
     private static var lookupInFlight = false
 
-    /// The `claude` binary: the cached hit, else a known install location. A login-shell
-    /// `PATH` lookup (slow) never runs on the main thread: there it is started in the
-    /// background and this returns nil until it lands; a miss is retried at most every 60 s.
-    static func findClaude() -> String? {
-        pathLock.lock()
-        if let p = cachedPath { pathLock.unlock(); return p }
-        let missedRecently = lastMiss.map { Date().timeIntervalSince($0) < 60 } ?? false
-        pathLock.unlock()
+    private static var knownCandidates: [String] {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let candidates = [
+        return [
             "\(home)/.local/bin/claude",
             "/opt/homebrew/bin/claude",
             "/usr/local/bin/claude",
             "\(home)/.claude/local/claude",
         ]
-        if let hit = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) {
+    }
+
+    /// The first known install location that holds an executable `claude`.
+    static func knownPath(in candidates: [String]) -> String? {
+        candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) })
+    }
+
+    /// What a finished login-shell lookup leaves cached: a path already found (a known
+    /// install location) always wins over the shell's answer.
+    static func pathAfterLookup(cached: String?, found: String?) -> String? {
+        cached ?? found
+    }
+
+    /// The `claude` binary: the cached hit, else a known install location, else the login
+    /// shell's `PATH` (slow, so it runs in the background). On the main thread this waits for
+    /// that lookup at most 1 s, then returns nil; a miss is retried at most every 60 s.
+    static func findClaude() -> String? {
+        pathLock.lock()
+        if let p = cachedPath { pathLock.unlock(); return p }
+        pathLock.unlock()
+        if let hit = knownPath(in: knownCandidates) {
             pathLock.lock(); cachedPath = hit; pathLock.unlock()
             return hit
         }
-        if missedRecently { return nil }
-        if Thread.isMainThread {
-            resolveInBackground()
-            return nil
+        pathLock.lock(); defer { pathLock.unlock() }
+        if cachedPath == nil, !lookupInFlight {
+            let missedRecently = lastMiss.map { Date().timeIntervalSince($0) < 60 } ?? false
+            if missedRecently { return nil }
+            startLookupLocked()
         }
-        return shellLookup()
+        let deadline = Thread.isMainThread ? Date().addingTimeInterval(1) : Date.distantFuture
+        while cachedPath == nil, lookupInFlight {
+            if !pathLock.wait(until: deadline) { break }
+        }
+        return cachedPath
     }
 
-    /// Start the login-shell lookup off the main thread (no-op if cached or already running).
+    /// Find the path off the main thread (no-op if cached or a lookup is already running):
+    /// the known install locations first, the login-shell lookup only if none has `claude`.
     static func resolveInBackground() {
         pathLock.lock()
         if cachedPath != nil || lookupInFlight { pathLock.unlock(); return }
-        lookupInFlight = true
         pathLock.unlock()
-        DispatchQueue.global(qos: .utility).async { _ = shellLookup() }
+        if let hit = knownPath(in: knownCandidates) {
+            pathLock.lock(); if cachedPath == nil { cachedPath = hit }; pathLock.unlock()
+            return
+        }
+        pathLock.lock(); defer { pathLock.unlock() }
+        if cachedPath == nil, !lookupInFlight { startLookupLocked() }
     }
 
-    private static func shellLookup() -> String? {
-        defer { pathLock.lock(); lookupInFlight = false; pathLock.unlock() }
+    /// Starts the login-shell lookup on a background queue. Call with `pathLock` held.
+    private static func startLookupLocked() {
+        lookupInFlight = true
+        DispatchQueue.global(qos: .utility).async { shellLookup() }
+    }
+
+    private static func shellLookup() {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/zsh")
         p.arguments = ["-lc", "command -v claude"]
@@ -74,13 +103,12 @@ final class ClaudeRunner {
         p.waitUntilExit()
         let s = String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let found = !s.isEmpty && FileManager.default.isExecutableFile(atPath: s) ? s : nil
         pathLock.lock(); defer { pathLock.unlock() }
-        if !s.isEmpty, FileManager.default.isExecutableFile(atPath: s) {
-            cachedPath = s
-            return s
-        }
-        lastMiss = Date()
-        return nil
+        cachedPath = pathAfterLookup(cached: cachedPath, found: found)
+        if cachedPath == nil { lastMiss = Date() }
+        lookupInFlight = false
+        pathLock.broadcast()
     }
 
     /// A `claude` process started ahead of time and waiting on stdin, so a question skips
