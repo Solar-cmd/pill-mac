@@ -1,7 +1,8 @@
 import Foundation
 
 /// Offline answers from Qwen3 1.7B, served by a private llama.cpp `llama-server`
-/// on 127.0.0.1. The server starts on first use and stays up until Pill quits.
+/// on 127.0.0.1. The server starts on first use and stops after the pill has been hidden for
+/// `idleStopAfter` seconds (or when Pill quits); the next local answer starts it again.
 final class LocalRunner {
     static let displayName = "Qwen3 1.7B"
     static let port = 8791
@@ -29,6 +30,28 @@ final class LocalRunner {
     private var generation = 0
     private let base = URL(string: "http://127.0.0.1:\(LocalRunner.port)")!
 
+    static let idleStopAfter: TimeInterval = 600
+    private var idleStop: DispatchWorkItem?
+
+    /// Called when the pill hides: stop the model server if the pill stays hidden for 10 minutes.
+    func scheduleIdleShutdown(after seconds: TimeInterval = LocalRunner.idleStopAfter) {
+        cancelIdleShutdown()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self, self.task == nil, let s = self.server else { return }
+            self.server = nil
+            s.terminate()
+            DispatchQueue.global(qos: .utility).async { s.waitUntilExit() }
+        }
+        idleStop = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: item)
+    }
+
+    /// Called when the pill is shown again (and before any local request).
+    func cancelIdleShutdown() {
+        idleStop?.cancel()
+        idleStop = nil
+    }
+
     func cancel() {
         generation += 1
         task?.cancel()
@@ -37,12 +60,14 @@ final class LocalRunner {
 
     /// Load the model in the background so the first offline answer doesn't wait for it.
     func warmUp() {
+        cancelIdleShutdown()
         guard Self.isInstalled, task == nil else { return }
         Task { [weak self] in try? await self?.ensureServer() }
     }
 
     func shutdown() {
         cancel()
+        cancelIdleShutdown()
         if let s = server, s.isRunning { s.terminate() }
         server = nil
         Self.killStrayServers()
@@ -64,6 +89,7 @@ final class LocalRunner {
              onDelta: @escaping (String) -> Void,
              onFinish: @escaping (String?) -> Void) {
         cancel()
+        cancelIdleShutdown()
         let gen = generation
         let deliver: (@escaping () -> Void) -> Void = { block in
             DispatchQueue.main.async { [weak self] in
@@ -201,24 +227,51 @@ private enum LocalError: Error {
 }
 
 /// Hides any <think>…</think> reasoning the model emits; returns only new visible text.
-private struct ThinkFilter {
-    private var raw = ""
-    private var emitted = 0
+/// Strips `<think>…</think>` blocks and leading whitespace from a streamed reply. Each piece is
+/// scanned once: `pending` holds only text that might still be part of a tag.
+struct ThinkFilter {
+    private static let open = Array("<think>"), close = Array("</think>")
+    private var pending: [Character] = []
+    private var inThink = false
+    private var started = false   // a visible character has been emitted (stop trimming leading space)
 
     mutating func feed(_ piece: String) -> String {
-        raw += piece
-        var visible = raw.replacingOccurrences(
-            of: "<think>[\\s\\S]*?</think>", with: "", options: .regularExpression)
-        if let open = visible.range(of: "<think>") { visible = String(visible[..<open.lowerBound]) }
-        // Hold back a partial "<think" tag at the very end.
-        for n in stride(from: min(6, visible.count), through: 1, by: -1) where "<think>".hasPrefix(visible.suffix(n)) {
-            visible = String(visible.dropLast(n))
-            break
+        pending.append(contentsOf: piece)
+        var out: [Character] = []
+        while true {
+            if inThink {
+                if let end = Self.find(Self.close, in: pending) {
+                    pending.removeSubrange(..<(end + Self.close.count))
+                    inThink = false
+                } else {
+                    if pending.count >= Self.close.count { pending.removeFirst(pending.count - (Self.close.count - 1)) }
+                    break
+                }
+            } else if let start = Self.find(Self.open, in: pending) {
+                out.append(contentsOf: pending[..<start])
+                pending.removeSubrange(..<(start + Self.open.count))
+                inThink = true
+            } else {
+                // Hold back a partial "<think" at the very end.
+                var keep = 0
+                for n in stride(from: min(Self.open.count - 1, pending.count), through: 1, by: -1)
+                where Array(pending.suffix(n)) == Array(Self.open.prefix(n)) { keep = n; break }
+                out.append(contentsOf: pending[..<(pending.count - keep)])
+                pending.removeFirst(pending.count - keep)
+                break
+            }
         }
-        let trimmed = String(visible.drop(while: { $0.isWhitespace }))
-        guard trimmed.count > emitted else { return "" }
-        let new = String(trimmed.dropFirst(emitted))
-        emitted = trimmed.count
-        return new
+        if !started {
+            let trimmed = out.drop(while: { $0.isWhitespace })
+            out = Array(trimmed)
+            if !out.isEmpty { started = true }
+        }
+        return String(out)
+    }
+
+    private static func find(_ needle: [Character], in hay: [Character]) -> Int? {
+        guard hay.count >= needle.count else { return nil }
+        for i in 0...(hay.count - needle.count) where hay[i] == needle[0] && Array(hay[i..<(i + needle.count)]) == needle { return i }
+        return nil
     }
 }
