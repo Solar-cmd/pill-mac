@@ -300,6 +300,13 @@ final class AppState: ObservableObject {
         return "Our conversation so far:\n\n\(convo)\n\nNew message from the user (reply to this):\n\(q)"
     }
 
+    /// A slash command's name is case-blind; what follows it keeps its case.
+    static func lowercasingCommand(_ q: String) -> String {
+        guard q.hasPrefix("/") else { return q }
+        let end = q.firstIndex(where: \.isWhitespace) ?? q.endIndex
+        return q[..<end].lowercased() + q[end...]
+    }
+
     func submit(forceLocal: Bool = false) {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         var q = text
@@ -312,6 +319,7 @@ final class AppState: ObservableObject {
             if chip == "long" && text.isEmpty { return }   // waiting for the question
             q = text.isEmpty ? "/\(chip)" : "/\(chip) \(text)"
         }
+        q = Self.lowercasingCommand(q)                  // "/Work Open Safari" → "/work Open Safari"
         // Enter on the message that was just answered does nothing, unless it failed: then it retries.
         guard !q.isEmpty, !showingAnsweredMessage || error != nil else { return }
         cancel()
@@ -325,7 +333,7 @@ final class AppState: ObservableObject {
 
         var detailed = false
         if q.hasPrefix("/long ") {
-            q = q.dropFirst("/long ".count).trimmingCharacters(in: .whitespaces)
+            q = Self.lowercasingCommand(q.dropFirst("/long ".count).trimmingCharacters(in: .whitespaces))
             detailed = true
         }
 

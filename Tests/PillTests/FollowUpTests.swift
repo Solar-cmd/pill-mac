@@ -107,3 +107,22 @@ private func sendWork(_ state: AppState, _ text: String) {
     #expect(r == .init(prompt: "Continue the goal from the last completed step. Observe first: the screen may have changed. The goal: open safari",
                        session: "s0"))
 }
+
+@Test func commandNamesAreCaseBlind() {
+    #expect(AppState.lowercasingCommand("/Work Open Safari") == "/work Open Safari")
+    #expect(AppState.lowercasingCommand("/SCREEN") == "/screen")
+    #expect(AppState.lowercasingCommand("/Clip\nWhat Is This") == "/clip\nWhat Is This")
+    #expect(AppState.lowercasingCommand("Why Is The Sky Blue") == "Why Is The Sky Blue")
+}
+
+@MainActor @Test func uppercaseWorkStartsATask() {
+    let (state, calls) = recordingPill()
+    state.input = "/Work Open Safari"
+    state.submit()
+    #expect(calls().map(\.0) == ["Open Safari"])
+    #expect(state.error == nil)
+    state.reset()
+    state.input = "/LONG /Work Open Mail"
+    state.submit()
+    #expect(calls().map(\.0) == ["Open Safari", "Open Mail"])
+}
