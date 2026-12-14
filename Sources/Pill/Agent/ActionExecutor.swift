@@ -749,6 +749,8 @@ extension ToolRouter {
         let action = args["action"] as? String ?? ""
         let name = args["name"] as? String
         let bundle = args["bundle_id"] as? String
+        let wanted = (args["window"] as? String).flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 }
+        if action == "switch" { return switchWindow(wanted, name: name, bundle: bundle, note: note) }
         guard name != nil || bundle != nil else { return .error(ToolError("give name or bundle_id")) }
         let running = NSWorkspace.shared.runningApplications.first {
             (bundle != nil && $0.bundleIdentifier == bundle) || (name != nil && $0.localizedName?.lowercased() == name!.lowercased())
@@ -764,6 +766,14 @@ extension ToolRouter {
         let display = running?.localizedName ?? url.map { FileManager.default.displayName(atPath: $0.path).replacingOccurrences(of: ".app", with: "") } ?? name ?? id
         guard running != nil || (action == "launch" && url != nil) else {
             return .error(ToolError(action == "launch" ? "couldn't find an app called \(name ?? bundle ?? "")" : "\(display) isn't running"))
+        }
+        // A window asked for by title, in a running app: found before asking, so a wrong title costs nothing.
+        var chosen: AXUIElement?
+        if let wanted, let running, action == "activate" {
+            switch Self.findWindow(wanted, pid: running.processIdentifier, appName: display) {
+            case .failure(let e): return .error(e)
+            case .success(let w): chosen = w
+            }
         }
         let kind: Policy.Kind = ["launch": .appLaunch, "activate": .appActivate, "hide": .appHide, "quit": .appQuit][action] ?? .appActivate
         let req = Policy.Request(kind: kind, bundleID: id, appName: display)
@@ -782,8 +792,13 @@ extension ToolRouter {
             // app they were in goes back in front afterwards; later tools act in this app.
             let previous = DispatchQueue.main.sync { NSWorkspace.shared.frontmostApplication?.processIdentifier }
             var pid = running?.processIdentifier
-            let opened = borrowScreen(running.map { AgentTarget(pid: $0.processIdentifier) }, note: note,
-                                      actingIn: { pid }) { interrupted in
+            // The window to work in: the one asked for; in the app already being worked in, the
+            // task's own window (never whichever one the user is in); else the app's front window.
+            let current = currentTarget().flatMap { $0.pid == running?.processIdentifier && $0.window != nil ? $0 : nil }
+            let forward = running.map { r in
+                chosen.map { AgentTarget(pid: r.processIdentifier).pinned(to: $0) } ?? current ?? AgentTarget(pid: r.processIdentifier)
+            }
+            let opened = borrowScreen(forward, note: note, actingIn: { pid }) { interrupted in
                 if interrupted() {
                     return .error(isCancelled ? ToolError("the task was stopped") : Self.interrupted("\(action) \(display)"))
                 }
@@ -806,16 +821,58 @@ extension ToolRouter {
             }
             if opened.isError { return opened }
             guard let pid else { return .error(ToolError("\(display) didn't start")) }
-            let target = AgentTarget(pid: pid)
+            var target = forward ?? AgentTarget(pid: pid)
+            if target.window == nil {
+                // Just opened, or another app: a window asked for by title, else its front window.
+                if let wanted, case .success(let w) = Self.findWindow(wanted, pid: pid, appName: display) {
+                    target = AgentTarget(pid: pid).pinned(to: w)
+                } else {
+                    target = AgentTarget(pid: pid).pinned(to: Perception.frontWindow(of: pid))
+                }
+            }
             retarget(target)
             approvedApps.insert(id)
             var out: [String: Any] = [action == "launch" ? "launched" : "activated": display, "now_acting_in": display,
                                       "has_window": (try? Perception.window(of: target)) != nil]
+            if let w = target.window { out["window"] = Perception.title(of: w) ?? "" }
             if previous != pid {
                 out["note"] = "\(display) came forward briefly and the user's app is back in front; later tools act in \(display) in the background"
             }
             return .json(out)
         }
+    }
+
+    /// The app tool's switch: work in another window of the app you're in, by title. Nothing on
+    /// screen changes (no screen, no approval): later tools act there in the background.
+    private func switchWindow(_ wanted: String?, name: String?, bundle: String?, note: CallNote) -> ToolResult {
+        guard let wanted else { return .error(ToolError("give window: the title (or part of it) of the window to switch to")) }
+        guard let t = currentTarget(), let app = t.app else { return .error(ToolError("no app to switch windows in")) }
+        let display = app.localizedName ?? "the app"
+        let otherApp = (name.map { $0.lowercased() != display.lowercased() } ?? false)
+            || (bundle.map { $0 != app.bundleIdentifier } ?? false)
+        if otherApp {
+            return .error(ToolError("switch picks among the windows of \(display), the app you're in; to work in another app, use activate"))
+        }
+        let w: AXUIElement
+        switch Self.findWindow(wanted, pid: t.pid, appName: display) {
+        case .failure(let e): return .error(e)
+        case .success(let found): w = found
+        }
+        note.target = display
+        setTarget(t.pinned(to: w))
+        return .json(["switched_to": Perception.title(of: w) ?? "", "app": display,
+                      "note": "later tools act in this window, in the background; observe to see it"])
+    }
+
+    /// The app's window whose title is (or contains) `wanted` (`TaskWindow.pick`).
+    static func findWindow(_ wanted: String, pid: pid_t, appName: String) -> Result<AXUIElement, ToolError> {
+        let windows = Perception.windows(of: pid)
+        let titles = windows.map { Perception.title(of: $0) ?? "" }
+        guard let i = TaskWindow.pick(titles, matching: wanted) else {
+            let listed = titles.filter { !$0.isEmpty }.prefix(10).map { "“\($0.prefix(60))”" }.joined(separator: ", ")
+            return .failure(ToolError("\(appName) has no window titled “\(wanted)”" + (listed.isEmpty ? "" : "; its windows: \(listed)")))
+        }
+        return .success(windows[i])
     }
 
     // MARK: ask

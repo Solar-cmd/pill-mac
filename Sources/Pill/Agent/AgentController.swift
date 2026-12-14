@@ -453,7 +453,7 @@ final class AgentController {
             showStep("Typed “\(t.count > 30 ? t.prefix(30) + "…" : t)”")
         case "key": showStep("Pressed \(args["combo"] as? String ?? "a key")")
         case "scroll": showStep("Scrolled \(args["direction"] as? String ?? "")")
-        case "app": showStep("\((args["action"] as? String ?? "").capitalized) \(args["name"] as? String ?? args["bundle_id"] as? String ?? "")")
+        case "app": showStep("\((args["action"] as? String ?? "").capitalized) \(args["name"] as? String ?? args["bundle_id"] as? String ?? args["window"] as? String ?? "")")
         default: break
         }
     }

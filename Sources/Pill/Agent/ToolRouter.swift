@@ -161,9 +161,10 @@ final class ToolRouter: ToolProvider, @unchecked Sendable {
         ToolSpec(mutates: true, name: "app",
                  help: "Open, bring forward, hide or quit an app. Later tools act in that app. Each of these asks the user first.",
                  params: [
-                    .init(name: "action", kind: .choice(["launch", "activate", "hide", "quit"]), required: true, help: "launch opens it (bringing it forward); activate brings a running app forward."),
-                    .init(name: "name", kind: .string(maxLength: 80), required: false, help: "The app's name, e.g. TextEdit. Give this or bundle_id."),
+                    .init(name: "action", kind: .choice(["launch", "activate", "switch", "hide", "quit"]), required: true, help: "launch opens it (bringing it forward); activate brings a running app forward; switch moves you to another window of the app you're in (give window), in the background, without asking."),
+                    .init(name: "name", kind: .string(maxLength: 80), required: false, help: "The app's name, e.g. TextEdit. Give this or bundle_id (not needed for switch)."),
                     .init(name: "bundle_id", kind: .string(maxLength: 120), required: false, help: "The app's bundle ID, e.g. com.apple.TextEdit."),
+                    .init(name: "window", kind: .string(maxLength: 120), required: false, help: "With activate or switch: the title (or part of it) of the window to work in. Only a window you opened or the task is about; never one the user is using."),
                  ]),
         ToolSpec(mutates: false, name: "ask",
                  help: "Ask the user a short question when the goal is ambiguous, and wait for their answer (up to about a minute).",
