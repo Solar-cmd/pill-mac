@@ -214,6 +214,47 @@ enum Policy {
         return .allow
     }
 
+    // MARK: Menu commands
+
+    /// Menu items that quit the app ("Quit TextEdit", "Quit and Keep Windows").
+    static let quitItems = #"^\s*quit\b"#
+
+    /// What pressing a menu bar item is, for the policy: a click on an AXMenuItem with that title,
+    /// or quitting the app for a "Quit …" item. If the item's own shortcut is one the key tool
+    /// treats as risky or never allowed (⌘W, ⌘Q, ⌥⌘⎋), pressing that shortcut is checked as well,
+    /// so the menu is never a way round the key rules. `strictest` picks which one decides.
+    static func menuRequests(title: String, shortcut: String?, bundleID: String, appName: String,
+                             windowTitle: String) -> [Request] {
+        let item = Element(role: "AXMenuItem", subrole: "", label: title, isSecure: false)
+        let kind: Kind = matches(title, quitItems) ? .appQuit : .click
+        var out = [Request(kind: kind, bundleID: bundleID, appName: appName, windowTitle: windowTitle, element: item)]
+        if let shortcut {
+            let combo = normalize(shortcut)
+            if riskyCombos[combo] != nil || forbiddenCombos.contains(combo) {
+                out.append(Request(kind: .key, bundleID: bundleID, appName: appName, windowTitle: windowTitle, combo: combo))
+            }
+        }
+        return out
+    }
+
+    /// The request whose decision is strictest (deny, then a high-risk ask, then a medium one, then
+    /// allow; the first on a tie), so a menu press is held to every rule it falls under.
+    static func strictest(_ requests: [Request], _ c: Context) -> Request? {
+        func rank(_ d: Decision) -> Int {
+            switch d {
+            case .deny: 4
+            case .ask(_, let risk, _), .autoAllow(_, let risk): risk == .high ? 3 : 2
+            case .allow: 0
+            }
+        }
+        var best: (Request, Int)?
+        for r in requests {
+            let k = rank(evaluate(r, c))
+            if best == nil || k > best!.1 { best = (r, k) }
+        }
+        return best?.0
+    }
+
     /// The Trash: the Dock's Trash, a Finder window showing it, or anything labelled like it.
     static func isTrash(_ d: Drop) -> Bool {
         if d.bundleID == "com.apple.dock", d.element?.subrole == "AXTrashDockItem" { return true }

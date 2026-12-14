@@ -13,7 +13,7 @@ final class ToolRouter: ToolProvider, @unchecked Sendable {
     /// Phase 0's bridge test: observe, one verified click, finish.
     static let clickTestTools: Set<String> = ["observe", "click", "finish"]
     /// `/work`: pointing plus actions, every one of them through `Policy`.
-    static let workTools: Set<String> = pointTools.union(["click", "drag", "hover", "type", "key", "scroll", "app", "ask"])
+    static let workTools: Set<String> = pointTools.union(["click", "drag", "hover", "type", "key", "scroll", "app", "menu", "ask"])
 
     var allowed = ToolRouter.pointTools
     /// What the policy treats this task as. Point mode can't act even if a tool slips through.
@@ -166,6 +166,12 @@ final class ToolRouter: ToolProvider, @unchecked Sendable {
                     .init(name: "bundle_id", kind: .string(maxLength: 120), required: false, help: "The app's bundle ID, e.g. com.apple.TextEdit."),
                     .init(name: "window", kind: .string(maxLength: 120), required: false, help: "With activate or switch: the title (or part of it) of the window to work in. Only a window you opened or the task is about; never one the user is using."),
                  ]),
+        ToolSpec(mutates: true, name: "menu", help: menuHelp,
+                 params: [
+                    .init(name: "action", kind: .choice(["list", "press"]), required: true, help: "list the menu bar's commands, or press one."),
+                    .init(name: "path", kind: .string(maxLength: 200), required: false, help: "For press: the item's path, menus and item joined by >, e.g. \"File > New Tab…\"."),
+                    .init(name: "filter", kind: .string(maxLength: 60), required: false, help: "For list: only items whose path contains this (any case), e.g. \"tab\"."),
+                 ]),
         ToolSpec(mutates: false, name: "ask",
                  help: "Ask the user a short question when the goal is ambiguous, and wait for their answer (up to about a minute).",
                  params: [.init(name: "question", kind: .string(maxLength: 300), required: true, help: "One short question.")]),
@@ -259,7 +265,7 @@ final class ToolRouter: ToolProvider, @unchecked Sendable {
     }
 
     /// Actions that can open a window Claude may then follow (`followNewWindow`).
-    static let opensWindows: Set<String> = ["click", "key", "type", "drag"]
+    static let opensWindows: Set<String> = ["click", "key", "type", "drag", "menu"]
 
     private func run(_ name: String, _ args: [String: Any], _ note: CallNote) -> ToolResult {
         guard !["ask", "checkpoint", "finish"].contains(name) else { return runTool(name, args, note) }
@@ -287,6 +293,7 @@ final class ToolRouter: ToolProvider, @unchecked Sendable {
         case "key": return key(args, note)
         case "scroll": return scroll(args, note)
         case "app": return app(args, note)
+        case "menu": return menu(args, note)
         case "ask": return ask(args, note)
         case "checkpoint":
             let note = args["note"] as? String ?? ""

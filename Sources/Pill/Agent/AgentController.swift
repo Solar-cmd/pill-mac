@@ -67,6 +67,8 @@ enum AgentMode: String {
             finish. Prefer element IDs from observe; click by x,y only when there's no element (\(pointer)). \
             Clicks by x,y, double clicks, cmd/ctrl/option shortcuts and bringing an app forward are a \
             last resort: they wait until the user stops using the computer for a moment. \
+            The app's menu bar commands run in the background: menu list (with filter) shows them, \
+            menu press chooses one by path; prefer that to cmd/ctrl/option shortcuts. \
             For a context menu, click with button "right" (it opens in the background when the app \
             allows it; click its items by ID). When nothing else does it: modifiers on click for \
             cmd/shift/option/ctrl-click, hold_ms to press and hold, drag to drag and drop, hover for \
@@ -454,6 +456,7 @@ final class AgentController {
             let t = args["text"] as? String ?? ""
             showStep("Typed “\(t.count > 30 ? t.prefix(30) + "…" : t)”")
         case "key": showStep("Pressed \(args["combo"] as? String ?? "a key")")
+        case "menu" where args["action"] as? String == "press": showStep("Chose \(args["path"] as? String ?? "a menu item")")
         case "scroll": showStep("Scrolled \(args["direction"] as? String ?? "")")
         case "app": showStep("\((args["action"] as? String ?? "").capitalized) \(args["name"] as? String ?? args["bundle_id"] as? String ?? args["window"] as? String ?? "")")
         default: break

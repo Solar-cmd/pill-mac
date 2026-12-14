@@ -209,6 +209,11 @@ extension ToolRouter {
         return Perception.same(w, task) ? el : nil
     }
 
+    /// The task's window as the model sees it, for telling what an action changed.
+    func lookSnapshot(_ t: AgentTarget) -> Perception.Snapshot? {
+        try? Perception.snapshot(t, maxElements: 300)
+    }
+
     func setTarget(_ t: AgentTarget) {
         lock.withLock { _retarget = t }
     }
