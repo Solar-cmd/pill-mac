@@ -193,12 +193,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let out = CommandLine.arguments[i + 1]
             MainActor.assumeIsolated {
                 state.onOpenDemo?()
+                // --record <file.mov>: film the demo window (Pill's own windows only) for a video.
+                var recorder: DemoRecorder?
+                if let r = CommandLine.arguments.firstIndex(of: "--record"), r + 1 < CommandLine.arguments.count,
+                   let window = DemoWindow.current {
+                    let rec = DemoRecorder()
+                    recorder = rec
+                    let url = URL(fileURLWithPath: CommandLine.arguments[r + 1])
+                    Task { @MainActor in
+                        do { try await rec.start(window: window, to: url) } catch { print("DEMORECORD failed: \(error)") }
+                    }
+                }
                 let finish = { (text: String) in
                     let log = DemoLog.shared.lines.joined(separator: "\n")
                     try? (text + "\n\n" + log + "\n").write(toFile: out, atomically: true, encoding: .utf8)
-                    NSApp.terminate(nil)
+                    if let recorder { recorder.stop { NSApp.terminate(nil) } } else { NSApp.terminate(nil) }
                 }
-                DemoWindow.current?.onRunAllFinished = { text in DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { finish(text) } }
+                // With --record, hold the finished window on screen a little longer for the video.
+                let hold = recorder == nil ? 0.5 : 2.5
+                DemoWindow.current?.onRunAllFinished = { text in DispatchQueue.main.asyncAfter(deadline: .now() + hold) { finish(text) } }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 600) { finish("timed out after 10 minutes") }
                 // --parallel: Run all in parallel instead (give the ready Claudes a moment to start).
                 if CommandLine.arguments.contains("--parallel") {
