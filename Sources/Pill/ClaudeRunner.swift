@@ -265,32 +265,6 @@ final class ClaudeRunner {
                                        "data": image.base64EncodedString()]])
         }
         content.append(["type": "text", "text": prompt])
-        let msg: [String: Any] = ["type": "user", "message": ["role": "user", "content": content]]
-        if var line = try? JSONSerialization.data(withJSONObject: msg) {
-            line.append(0x0A)
-            try? job.stdin.fileHandleForWriting.write(contentsOf: line)   // throws instead of crashing if it exited
-        }
-        try? job.stdin.fileHandleForWriting.close()
+        StreamJSON.sendUser(content, to: job.stdin.fileHandleForWriting)
     }
-}
-
-/// Splits a byte stream into newline-terminated lines.
-private final class LineSplitter {
-    private var buffer = Data()
-    func feed(_ data: Data) -> [Data] {
-        buffer.append(data)
-        var out: [Data] = []
-        while let nl = buffer.firstIndex(of: 0x0A) {
-            out.append(buffer.subdata(in: buffer.startIndex..<nl))
-            buffer.removeSubrange(buffer.startIndex...nl)
-        }
-        return out
-    }
-}
-
-private final class ErrorBuffer {
-    private let lock = NSLock()
-    private var data = Data()
-    func append(_ d: Data) { lock.lock(); data.append(d); lock.unlock() }
-    var text: String { lock.lock(); defer { lock.unlock() }; return String(data: data, encoding: .utf8) ?? "" }
 }

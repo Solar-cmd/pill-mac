@@ -176,7 +176,7 @@ extension ToolRouter {
 
     /// Whether the app's menus show their current state: only while it's the app in front.
     static func menusCurrent(_ t: AgentTarget) -> Bool {
-        NSWorkspace.shared.frontmostApplication?.processIdentifier == t.pid
+        t.isFrontmost
     }
 
     /// The app's menu commands, minus its open windows' titles in its Window menu (they may be the user's).
@@ -247,11 +247,7 @@ extension ToolRouter {
             // forward or are read through Accessibility, so [disabled] may be stale: open the
             // item's menu, wait for it to be enabled for the window now in front, then press it.
             note.extra["menus_opened"] = Self.openMenus(above: found.ref)
-            let deadline = Date().addingTimeInterval(0.6)
-            while (Perception.attr(found.ref, kAXEnabledAttribute) as? Bool) != true && Date() < deadline {
-                Thread.sleep(forTimeInterval: 0.03)
-            }
-            guard (Perception.attr(found.ref, kAXEnabledAttribute) as? Bool) == true else {
+            guard Wait.until(0.6, { (Perception.attr(found.ref, kAXEnabledAttribute) as? Bool) == true }) else {
                 Self.closeMenus(above: found.ref)
                 return .error(ToolError("“\(shown)” is disabled for your window right now"))
             }

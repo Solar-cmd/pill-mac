@@ -84,15 +84,12 @@ final class AgentRunner {
         handler.call = onEvent
         let handler = self.handler
         let deliver = { (e: Event) in DispatchQueue.main.async { handler.call?(e) } }
-        var buffer = Data()
+        let lines = LineSplitter()
         var sawResult = false
         stdout.fileHandleForReading.readabilityHandler = { h in
             let data = h.availableData
             if data.isEmpty { h.readabilityHandler = nil; return }
-            buffer.append(data)
-            while let nl = buffer.firstIndex(of: 0x0A) {
-                let line = buffer.subdata(in: buffer.startIndex..<nl)
-                buffer.removeSubrange(buffer.startIndex...nl)
+            for line in lines.feed(data) {
                 Self.trace(line)
                 guard let obj = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { continue }
                 for e in Self.events(from: obj) {
@@ -101,7 +98,7 @@ final class AgentRunner {
                 }
             }
         }
-        let errText = ErrorText()
+        let errText = ErrorBuffer()
         stderr.fileHandleForReading.readabilityHandler = { h in
             let data = h.availableData
             if data.isEmpty { h.readabilityHandler = nil; return }
@@ -155,12 +152,7 @@ final class AgentRunner {
     private func send(_ goal: String) {
         guard let input else { return }
         self.input = nil
-        let msg: [String: Any] = ["type": "user", "message": ["role": "user", "content": [["type": "text", "text": goal]]]]
-        if var line = try? JSONSerialization.data(withJSONObject: msg) {
-            line.append(0x0A)
-            try? input.write(contentsOf: line)
-        }
-        try? input.close()
+        StreamJSON.sendUser([["type": "text", "text": goal]], to: input)
     }
 
     /// Terminates the CLI at once (SIGKILL if it hasn't exited 100 ms later).
@@ -205,12 +197,3 @@ final class AgentRunner {
     }
 }
 
-private final class ErrorText: @unchecked Sendable {
-    private let lock = NSLock()
-    private var data = Data()
-    func append(_ d: Data) { lock.lock(); data.append(d); lock.unlock() }
-    var tail: String {
-        lock.lock(); defer { lock.unlock() }
-        return String((String(data: data, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).suffix(300))
-    }
-}

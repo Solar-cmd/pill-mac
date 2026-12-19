@@ -14,13 +14,10 @@ enum Dropdown {
 
     /// The menu a popup button opened (its AXMenu child), waiting up to `limit`.
     static func openMenu(of popup: AXUIElement, limit: TimeInterval = 1.0) -> AXUIElement? {
-        let deadline = Date().addingTimeInterval(limit)
-        repeat {
-            for child in (Perception.attr(popup, kAXChildrenAttribute) as? [AXUIElement]) ?? []
-            where Perception.attr(child, kAXRoleAttribute) as? String == "AXMenu" { return child }
-            Thread.sleep(forTimeInterval: 0.03)
-        } while Date() < deadline
-        return nil
+        Wait.value(limit) {
+            ((Perception.attr(popup, kAXChildrenAttribute) as? [AXUIElement]) ?? [])
+                .first { Perception.attr($0, kAXRoleAttribute) as? String == "AXMenu" }
+        }
     }
 
     static func items(of menu: AXUIElement) -> [AXUIElement] {
@@ -43,20 +40,16 @@ enum Dropdown {
     /// Waits up to `limit` for a dropdown's value to become `title`. Nil once it has (or when the
     /// dropdown has no text value to check); otherwise the value it still shows.
     static func waitForValue(of popup: AXUIElement, toBe title: String, limit: TimeInterval = 0.6) -> String? {
-        let deadline = Date().addingTimeInterval(limit)
         var shown: String?
-        repeat {
-            guard let v = Perception.attr(popup, kAXValueAttribute) as? String else { return nil }
-            if v == title { return nil }
-            shown = v
-            Thread.sleep(forTimeInterval: 0.02)
-        } while Date() < deadline
-        return shown
+        Wait.until(limit, every: 0.02) {
+            shown = Perception.attr(popup, kAXValueAttribute) as? String
+            return shown == nil || shown == title
+        }
+        return shown == title ? nil : shown
     }
 
     static func waitForMenuToClose(of popup: AXUIElement, limit: TimeInterval = 0.5) {
-        let deadline = Date().addingTimeInterval(limit)
-        while openMenu(of: popup, limit: 0) != nil, Date() < deadline { Thread.sleep(forTimeInterval: 0.02) }
+        Wait.until(limit, every: 0.02) { openMenu(of: popup, limit: 0) == nil }
     }
 
     static func cancelIfOpen(_ popup: AXUIElement) {

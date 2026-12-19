@@ -136,13 +136,10 @@ extension ToolRouter {
     /// Puts the app the user was in back in front after a borrowed step.
     private func giveFrontBack(to app: NSRunningApplication) {
         DispatchQueue.main.sync { _ = app.activate() }
-        let isFront = { NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier }
-        var deadline = Date().addingTimeInterval(0.3)
-        while !isFront() && Date() < deadline { Thread.sleep(forTimeInterval: 0.03) }
-        if !isFront(), app.processIdentifier != getpid() {
-            AXUIElementSetAttributeValue(AXUIElementCreateApplication(app.processIdentifier), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
-            deadline = Date().addingTimeInterval(0.3)
-            while !isFront() && Date() < deadline { Thread.sleep(forTimeInterval: 0.03) }
+        let user = AgentTarget(pid: app.processIdentifier)
+        if !Wait.until(0.3, { user.isFrontmost }), user.pid != getpid() {
+            AXUIElementSetAttributeValue(AXUIElementCreateApplication(user.pid), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+            Wait.until(0.3) { user.isFrontmost }
         }
     }
 }

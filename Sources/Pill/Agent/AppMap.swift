@@ -86,9 +86,6 @@ enum AppMap {
         for c in children(e) { outline(c, depth: depth + 1, count: &count, into: &lines) }
     }
 
-    private static func attr(_ e: AXUIElement, _ k: String) -> AnyObject? {
-        var v: CFTypeRef?
-        return AXUIElementCopyAttributeValue(e, k as CFString, &v) == .success ? v : nil
-    }
+    private static func attr(_ e: AXUIElement, _ k: String) -> AnyObject? { Perception.attr(e, k) }
     private static func children(_ e: AXUIElement) -> [AXUIElement] { (attr(e, kAXChildrenAttribute) as? [AXUIElement]) ?? [] }
 }

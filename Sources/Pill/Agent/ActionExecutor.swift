@@ -333,9 +333,7 @@ extension ToolRouter {
                 // Keys need Pill really in front, and macOS may decline a plain activate while you're
                 // busy elsewhere: then through Accessibility, as for other apps (on the main thread:
                 // in-process calls are answered on the calling thread).
-                let deadline = Date().addingTimeInterval(0.3)
-                while NSWorkspace.shared.frontmostApplication?.processIdentifier != t.pid && Date() < deadline { Thread.sleep(forTimeInterval: 0.03) }
-                if NSWorkspace.shared.frontmostApplication?.processIdentifier != t.pid {
+                if !Wait.until(0.3, { t.isFrontmost }) {
                     DispatchQueue.main.sync {
                         _ = AXUIElementSetAttributeValue(AXUIElementCreateApplication(t.pid), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
                     }
@@ -349,9 +347,7 @@ extension ToolRouter {
             return
         }
         DispatchQueue.main.sync { _ = app.activate() }
-        let isFront = { NSWorkspace.shared.frontmostApplication?.processIdentifier == t.pid }
-        var deadline = Date().addingTimeInterval(0.4)
-        while !isFront() && Date() < deadline { Thread.sleep(forTimeInterval: 0.03) }
+        Wait.until(0.4) { t.isFrontmost }
         if let win = try? Perception.window(of: t) {
             AXUIElementPerformAction(win, kAXRaiseAction as CFString)
             if focus {
@@ -359,10 +355,9 @@ extension ToolRouter {
                 AXUIElementSetAttributeValue(win, kAXFocusedAttribute as CFString, kCFBooleanTrue)
             }
         }
-        if !isFront() {
+        if !t.isFrontmost {
             AXUIElementSetAttributeValue(AXUIElementCreateApplication(t.pid), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
-            deadline = Date().addingTimeInterval(0.4)
-            while !isFront() && Date() < deadline { Thread.sleep(forTimeInterval: 0.03) }
+            Wait.until(0.4) { t.isFrontmost }
         }
         Thread.sleep(forTimeInterval: 0.08)
     }
@@ -648,7 +643,7 @@ extension ToolRouter {
         // A popup over the task's window keeps the keys: focusing the window under it would close it.
         let keepPopup = popup(in: t) != nil
         return borrowScreen(t, note: note, focusWindow: !keepPopup) { interrupted in
-            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == t.pid else {
+            guard t.isFrontmost else {
                 return .error(ToolError("\(req.appName) couldn't be brought to the front, so \(combo) wasn't pressed"))
             }
             guard keysReach(t) else {
@@ -887,8 +882,7 @@ extension ToolRouter {
                 guard let pid else { return .error(ToolError("\(display) didn't start")) }
                 // Wait for a window, then act there from now on.
                 let target = AgentTarget(pid: pid)
-                let deadline = Date().addingTimeInterval(4)
-                while (try? Perception.window(of: target)) == nil && Date() < deadline { Thread.sleep(forTimeInterval: 0.1) }
+                Wait.until(4, every: 0.1) { (try? Perception.window(of: target)) != nil }
                 return .json([:])
             }
             if opened.isError { return opened }

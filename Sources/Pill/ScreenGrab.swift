@@ -14,9 +14,8 @@ enum ScreenGrab {
         guard hasPermission else { throw Failure.noPermission }
 
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        let mouse = NSEvent.mouseLocation
-        let screen = NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main
-        let wantedID = screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
+        let screen = NSScreen.containing(NSEvent.mouseLocation)
+        let wantedID = screen?.displayID
         guard let display = content.displays.first(where: { $0.displayID == wantedID }) ?? content.displays.first
         else { throw Failure.noDisplay }
 
@@ -40,4 +39,11 @@ enum ScreenGrab {
         guard CGImageDestinationFinalize(dest) else { throw Failure.encode }
         return data as Data
     }
+}
+
+extension NSScreen {
+    /// The screen containing a point (global, bottom-left origin), or the main screen.
+    static func containing(_ point: NSPoint) -> NSScreen? { screens.first { $0.frame.contains(point) } ?? main }
+
+    var displayID: CGDirectDisplayID? { deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID }
 }

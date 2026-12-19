@@ -68,20 +68,14 @@ extension ToolRouter {
     /// registered under an ID (m1, m2 …) that click takes. Waits up to 0.6 s for it to appear.
     /// `point`: where it was opened (a menu pops up beside it).
     func waitForMenu(pid: pid_t, near element: AXUIElement?, at point: CGPoint?) -> [[String: Any]] {
-        let deadline = Date().addingTimeInterval(0.6)
-        repeat {
-            if let menu = Self.openMenu(pid: pid, near: element, at: point) {
-                let items: [(info: ElementInfo, ref: AXUIElement)] = ((Perception.attr(menu, kAXChildrenAttribute) as? [AXUIElement]) ?? [])
-                    .prefix(60)
-                    .compactMap { item in Perception.info(item).map { ($0, item) } }
-                    .filter { $0.info.role == "AXMenuItem" && !$0.info.label.isEmpty }
-                guard !items.isEmpty else { return [] }
-                let ids = registry.add(items, prefix: "m")
-                return zip(ids, items).map { id, e in e.info.json(id: id) }
-            }
-            Thread.sleep(forTimeInterval: 0.05)
-        } while Date() < deadline
-        return []
+        guard let menu = Wait.value(0.6, every: 0.05, { Self.openMenu(pid: pid, near: element, at: point) }) else { return [] }
+        let items: [(info: ElementInfo, ref: AXUIElement)] = ((Perception.attr(menu, kAXChildrenAttribute) as? [AXUIElement]) ?? [])
+            .prefix(60)
+            .compactMap { item in Perception.info(item).map { ($0, item) } }
+            .filter { $0.info.role == "AXMenuItem" && !$0.info.label.isEmpty }
+        guard !items.isEmpty else { return [] }
+        let ids = registry.add(items, prefix: "m")
+        return zip(ids, items).map { id, e in e.info.json(id: id) }
     }
 
     private static func openMenu(pid: pid_t, near element: AXUIElement?, at point: CGPoint?) -> AXUIElement? {

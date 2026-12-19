@@ -450,7 +450,6 @@ final class AgentController {
         mark("first action")
         let line = "start: " + startMarks.map { "\($0.0) \($0.1) ms" }.joined(separator: " · ")
         DemoLog.post(line, task: "timing")
-        print("TIMING " + line)
     }
 
     private var taskNoDelay = false

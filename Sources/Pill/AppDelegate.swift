@@ -523,7 +523,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @discardableResult
     func updatePlacement(snap: Bool, dt: CFTimeInterval = 1.0 / 60) -> Bool {
         let mouse = NSEvent.mouseLocation
-        let screen = NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main
+        let screen = NSScreen.containing(mouse)
         let vf = screen?.visibleFrame ?? .zero
         let w = pillSize.width, h = pillSize.height
         let gap = cursorGap

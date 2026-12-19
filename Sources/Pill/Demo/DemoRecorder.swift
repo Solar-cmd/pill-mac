@@ -17,8 +17,7 @@ final class DemoRecorder: NSObject, SCStreamOutput, @unchecked Sendable {
     func start(window: NSWindow, to url: URL) async throws {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         let screen = window.screen ?? NSScreen.main!
-        let displayID = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
-        guard let display = content.displays.first(where: { $0.displayID == displayID }) ?? content.displays.first
+        guard let display = content.displays.first(where: { $0.displayID == screen.displayID }) ?? content.displays.first
         else { throw ScreenGrab.Failure.noDisplay }
         let me = content.applications.filter { $0.processID == ProcessInfo.processInfo.processIdentifier }
         let filter = SCContentFilter(display: display, including: me, exceptingWindows: [])
